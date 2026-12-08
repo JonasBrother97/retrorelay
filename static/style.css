@@ -84,3 +84,7 @@ progress{width:100%;height:8px;accent-color:var(--accent)}
 .companion-toggle input{width:16px;min-height:16px;accent-color:var(--accent)}
 .pack-console{display:flex;gap:8px;align-items:center;margin-top:6px;width:fit-content;color:var(--muted);font-size:.85rem}
 .pack-console select{min-height:32px;padding:4px 8px;font-size:.85rem}
+.pack-content-row{display:flex;gap:8px;align-items:end;margin-top:6px;flex-wrap:wrap}
+.pack-content-row label{display:grid;gap:4px;font-size:.85rem;color:var(--muted)}
+.pack-content-row input{min-width:320px;max-width:100%}
+.pack-content-row button{min-height:34px;padding:4px 12px;font-size:.85rem}

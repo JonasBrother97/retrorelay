@@ -327,6 +327,17 @@ def main():
             assert req("/api/packs/platform", json.dumps(dict(hash=slow, platform="snes")).encode(), "application/json")["ok"]
             assert next(p for p in req("/api/packs") if p["hash"] == slow)["platform"] == "snes"
             assert next(p for p in req("/api/packs") if p["hash"] == ps1)["configured"] is True
+            folders = req("/api/packs/folders?pack=" + xbox360)
+            assert "Minerva_Myrient/Redump/Microsoft - Xbox 360" in folders["folders"]
+            assert req("/api/packs/path", json.dumps(dict(hash=xbox360, path="Minerva_Myrient/Redump/Microsoft - Xbox 360")).encode(), "application/json")["ok"]
+            assert req("/api/files?pack=" + xbox360)["total"] == 1
+            try:
+                req("/api/packs/path", json.dumps(dict(hash=xbox360, path="does/not/exist")).encode(), "application/json")
+            except HTTPError as exc:
+                assert exc.code == 400
+            else:
+                raise AssertionError("accepted a folder outside the torrent")
+            assert req("/api/packs/path", json.dumps(dict(hash=xbox360, path="")).encode(), "application/json")["ok"]
             try:
                 req("/api/packs/remove", json.dumps(dict(hash=slow)).encode(), "application/json")
             except HTTPError as exc:

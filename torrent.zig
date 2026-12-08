@@ -268,12 +268,12 @@ pub fn sameRegion(a: std.mem.Allocator, base: []const u8, companion: []const u8)
 }
 
 pub fn fileKind(a: std.mem.Allocator, name: []const u8) ![]const u8 {
-    const lower = try std.ascii.allocLowerString(a, std.fs.path.basename(name));
+    const lower = try std.ascii.allocLowerString(a, name);
     if (std.mem.indexOf(u8, lower, "[upd]") != null or std.mem.indexOf(u8, lower, "[update]") != null or
-        std.mem.indexOf(u8, lower, "(update)") != null or std.mem.indexOf(u8, lower, "-update-") != null) return "update";
+        std.mem.indexOf(u8, lower, "[updates]") != null or std.mem.indexOf(u8, lower, "(update)") != null) return "update";
     if (std.mem.indexOf(u8, lower, "[dlc]") != null or std.mem.indexOf(u8, lower, "(dlc)") != null or
-        std.mem.indexOf(u8, lower, "-dlc-") != null or std.mem.indexOf(u8, lower, "[addon]") != null or
-        std.mem.indexOf(u8, lower, "(addon)") != null or std.mem.indexOf(u8, lower, "(add-on)") != null) return "dlc";
+        std.mem.indexOf(u8, lower, "[addon]") != null or std.mem.indexOf(u8, lower, "(addon)") != null or
+        std.mem.indexOf(u8, lower, "(add-on)") != null) return "dlc";
     return "base";
 }
 

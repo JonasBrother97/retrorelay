@@ -3,7 +3,7 @@ const c = @import("bindings.zig");
 const media = @import("torrent.zig");
 const A = std.mem.Allocator;
 const eql = std.mem.eql;
-const Pack = struct { hash: []const u8, platform: []const u8, name: []const u8 = "", pending: bool = false, role: []const u8 = "games", configured: bool = false };
+const Pack = struct { hash: []const u8, platform: []const u8, name: []const u8 = "", pending: bool = false, role: []const u8 = "games", configured: bool = false, path: []const u8 = "" };
 const Destination = struct { id: []const u8, label: []const u8, root: []const u8, display: []const u8 = "", flat: bool = false, hidden: bool = false };
 const Torrent = struct { hash: []const u8, save_path: []const u8, state: []const u8, name: []const u8 = "", tags: []const u8 = "" };
 const Game = struct { index: u32, name: []const u8, progress: f64, priority: u8, size: u64, platform: []const u8 = "", action: []const u8 = "", kind: []const u8 = "" };
@@ -123,7 +123,7 @@ fn qbitProbe(a: A, endpoint: []const u8) ![]const u8 {
 fn packsAt(a: A) ![]Pack {
     const db = try openDb();
     defer _ = c.sqlite3_close(db);
-    const s = try statement(db, "SELECT hash,platform,name,pending,role FROM packs ORDER BY rowid");
+    const s = try statement(db, "SELECT hash,platform,name,pending,role,path FROM packs ORDER BY rowid");
     defer _ = c.sqlite3_finalize(s);
     var out: std.ArrayList(Pack) = .empty;
     for (cfg.packs) |pack| {
@@ -141,7 +141,7 @@ fn packsAt(a: A) ![]Pack {
             exists = true;
             break;
         };
-        if (!exists) try out.append(a, .{ .hash = hash, .platform = try col(a, s, 1), .name = try col(a, s, 2), .pending = c.sqlite3_column_int(s, 3) != 0, .role = try col(a, s, 4) });
+        if (!exists) try out.append(a, .{ .hash = hash, .platform = try col(a, s, 1), .name = try col(a, s, 2), .pending = c.sqlite3_column_int(s, 3) != 0, .role = try col(a, s, 4), .path = try col(a, s, 5) });
     }
     return out.items;
 }
@@ -220,13 +220,14 @@ fn removeJobs(hash: []const u8) !void {
 fn savePack(pack: Pack) !void {
     const db = try openDb();
     defer _ = c.sqlite3_close(db);
-    const s = try statement(db, "INSERT INTO packs(hash,platform,name,pending,role) VALUES(?,?,?,?,?) ON CONFLICT(hash) DO UPDATE SET platform=excluded.platform,name=excluded.name,pending=excluded.pending,role=excluded.role");
+    const s = try statement(db, "INSERT INTO packs(hash,platform,name,pending,role,path) VALUES(?,?,?,?,?,?) ON CONFLICT(hash) DO UPDATE SET platform=excluded.platform,name=excluded.name,pending=excluded.pending,role=excluded.role,path=excluded.path");
     defer _ = c.sqlite3_finalize(s);
     bind(s, 1, pack.hash);
     bind(s, 2, pack.platform);
     bind(s, 3, pack.name);
     _ = c.sqlite3_bind_int(s, 4, @intFromBool(pack.pending));
     bind(s, 5, pack.role);
+    bind(s, 6, pack.path);
     if (c.sqlite3_step(s) != c.SQLITE_DONE) return error.Database;
 }
 
@@ -361,12 +362,17 @@ fn migrate(db: *c.sqlite3) !void {
     const old = "CREATE TABLE IF NOT EXISTS jobs(hash TEXT NOT NULL,idx INTEGER NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL,progress REAL NOT NULL,detail TEXT NOT NULL,UNIQUE(hash,idx))";
     const new = "CREATE TABLE jobs_v2(hash TEXT NOT NULL,idx INTEGER NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL,progress REAL NOT NULL,detail TEXT NOT NULL,platform TEXT NOT NULL,destination TEXT NOT NULL,UNIQUE(hash,idx,destination))";
     if (c.sqlite3_exec(db, old, null, null, null) != c.SQLITE_OK or
-        c.sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS packs(hash TEXT PRIMARY KEY,platform TEXT NOT NULL,name TEXT NOT NULL,pending INTEGER NOT NULL,role TEXT NOT NULL DEFAULT 'games')", null, null, null) != c.SQLITE_OK) return error.Database;
+        c.sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS packs(hash TEXT PRIMARY KEY,platform TEXT NOT NULL,name TEXT NOT NULL,pending INTEGER NOT NULL,role TEXT NOT NULL DEFAULT 'games',path TEXT NOT NULL DEFAULT '')", null, null, null) != c.SQLITE_OK) return error.Database;
     const pack_role = try statement(db, "SELECT 1 FROM pragma_table_info('packs') WHERE name='role'");
     const role_result = c.sqlite3_step(pack_role);
     _ = c.sqlite3_finalize(pack_role);
     if (role_result == c.SQLITE_DONE and c.sqlite3_exec(db, "ALTER TABLE packs ADD COLUMN role TEXT NOT NULL DEFAULT 'games'", null, null, null) != c.SQLITE_OK) return error.Database;
     if (role_result != c.SQLITE_ROW and role_result != c.SQLITE_DONE) return error.Database;
+    const pack_path = try statement(db, "SELECT 1 FROM pragma_table_info('packs') WHERE name='path'");
+    const path_result = c.sqlite3_step(pack_path);
+    _ = c.sqlite3_finalize(pack_path);
+    if (path_result == c.SQLITE_DONE and c.sqlite3_exec(db, "ALTER TABLE packs ADD COLUMN path TEXT NOT NULL DEFAULT ''", null, null, null) != c.SQLITE_OK) return error.Database;
+    if (path_result != c.SQLITE_ROW and path_result != c.SQLITE_DONE) return error.Database;
     const s = try statement(db, "SELECT 1 FROM pragma_table_info('jobs') WHERE name='destination'");
     const result = c.sqlite3_step(s);
     _ = c.sqlite3_finalize(s);
@@ -463,12 +469,20 @@ fn commonFolder(entries: []const Game) ?[]const u8 {
     return if (trimmed.len == 0) null else trimmed;
 }
 
+fn scopedFiles(a: A, entries: []const Game, prefix: []const u8) ![]const Game {
+    if (prefix.len == 0) return entries;
+    var out: std.ArrayList(Game) = .empty;
+    for (entries) |game| if (nested(prefix, game.name)) try out.append(a, game);
+    return out.items;
+}
+
 fn identifyPack(a: A, pack: Pack, entries: []const Game) !Pack {
     // Myrient torrents are named after the site, so the console only appears in
     // the file tree. Use the deepest folder shared by every file as the label.
-    const folder = commonFolder(entries) orelse return pack;
+    const scoped = try scopedFiles(a, entries, pack.path);
+    const folder = commonFolder(scoped) orelse return pack;
     var identified = pack;
-    if (identified.platform.len == 0) identified.platform = try media.detect(a, entries[0].name, "");
+    if (identified.platform.len == 0) identified.platform = try media.detect(a, scoped[0].name, "");
     const name = std.fs.path.basename(folder);
     if (name.len > 0) identified.name = name;
     return identified;
@@ -882,7 +896,7 @@ fn publish(a: A, job: Job, t: Torrent, game: Game, platform: []const u8) !void {
     update(job, "ready", 1, location);
 }
 
-fn process(a: A, job: Job, torrent: Torrent, all: []Game, platform: []const u8) !void {
+fn process(a: A, job: Job, torrent: Torrent, all: []const Game, platform: []const u8) !void {
     for (all) |game| {
         if (game.index != job.idx) continue;
         if (!eql(u8, job.name, game.name) or !supported(game, platform)) return error.FileChanged;
@@ -941,7 +955,7 @@ fn workOnce(a: A) !void {
             break;
         };
     };
-    var catalog = std.StringHashMap([]Game).init(a);
+    var catalog = std.StringHashMap([]const Game).init(a);
     for (pending) |job| {
         const pack = (try packFor(a, job.hash)) orelse {
             update(job, "error", job.progress, "Pack removido da configuração.");
@@ -1035,7 +1049,7 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
     }
     const upload: *Upload = @ptrCast(@alignCast(context.*.?));
     if (upload_size.* != 0) {
-        const limit: usize = if (eql(u8, path, "/api/packs")) 32 * 1024 * 1024 else if (eql(u8, path, "/api/jobs") or eql(u8, path, "/api/packs/rename") or eql(u8, path, "/api/packs/remove") or eql(u8, path, "/api/packs/role") or eql(u8, path, "/api/packs/platform")) 128 * 1024 else 0;
+        const limit: usize = if (eql(u8, path, "/api/packs")) 32 * 1024 * 1024 else if (eql(u8, path, "/api/jobs") or eql(u8, path, "/api/packs/rename") or eql(u8, path, "/api/packs/remove") or eql(u8, path, "/api/packs/role") or eql(u8, path, "/api/packs/platform") or eql(u8, path, "/api/packs/path")) 128 * 1024 else 0;
         if (!post or !sameOrigin(conn) or upload_size.* > limit or upload.bytes.items.len > limit - upload_size.*) {
             upload.rejected = true;
         } else if (!upload.rejected) {
@@ -1080,6 +1094,28 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
             const api = qbitProbe(a, "webapiVersion") catch "";
             return sendJson(a, conn, 200, .{ .ok = true, .url = cfg.url, .downloads_root = cfg.remote, .version = version, .api_version = api });
         }
+        if (eql(u8, path, "/api/packs/folders")) {
+            const hash = parameter(conn, "pack");
+            const pack = (packFor(a, hash) catch return fail(a, conn, 500, "Banco de packs indisponível.")) orelse return fail(a, conn, 404, "Pack não configurado.");
+            const entries = files(a, hash) catch return fail(a, conn, 502, "Não consegui listar o pack no qBittorrent.");
+            var set = std.StringHashMap(void).init(a);
+            for (entries) |game| {
+                var dir = std.fs.path.dirname(game.name) orelse continue;
+                while (dir.len > 0) {
+                    set.put(dir, {}) catch return c.MHD_NO;
+                    dir = std.fs.path.dirname(dir) orelse break;
+                }
+            }
+            var list: std.ArrayList([]const u8) = .empty;
+            var it = set.keyIterator();
+            while (it.next()) |key| list.append(a, key.*) catch return c.MHD_NO;
+            std.mem.sort([]const u8, list.items, {}, struct {
+                fn lessThan(_: void, left: []const u8, right: []const u8) bool {
+                    return std.mem.lessThan(u8, left, right);
+                }
+            }.lessThan);
+            return sendJson(a, conn, 200, .{ .pack_name = packLabel(hash, pack.name), .path = pack.path, .folders = list.items });
+        }
         if (eql(u8, path, "/api/jobs")) {
             return sendJson(a, conn, 200, jobs(a, false) catch return fail(a, conn, 500, "Banco de tarefas indisponível."));
         }
@@ -1094,6 +1130,26 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         if (trimmed.len > 0 and cleanName(trimmed) == null) return fail(a, conn, 400, "Nome inválido.");
         setPackName(body.hash, trimmed) catch return fail(a, conn, 500, "Não consegui salvar o nome.");
         return sendJson(a, conn, 200, .{ .ok = true, .name = packLabel(body.hash, pack.name) });
+    }
+    if (post and eql(u8, path, "/api/packs/path")) {
+        const Request = struct { hash: []const u8 = "", path: []const u8 = "" };
+        const body = jsonParse(Request, a, upload.bytes.items) catch return fail(a, conn, 400, "Pedido de conteúdo inválido.");
+        if (!media.validHash(body.hash)) return fail(a, conn, 400, "Pack inválido.");
+        if (body.path.len > 1024 or (body.path.len > 0 and !safeRelative(body.path))) return fail(a, conn, 400, "Pasta inválida.");
+        for (cfg.packs) |configured_pack| if (eql(u8, configured_pack.hash, body.hash)) return fail(a, conn, 409, "Pack definido em RELAY_PACKS; o conteúdo vem da configuração.");
+        var pack = (packFor(a, body.hash) catch return fail(a, conn, 500, "Banco de packs indisponível.")) orelse return fail(a, conn, 404, "Pack não configurado.");
+        if (body.path.len > 0) {
+            const entries = files(a, body.hash) catch return fail(a, conn, 502, "Não consegui listar o pack no qBittorrent.");
+            var found = false;
+            for (entries) |game| if (nested(body.path, game.name)) {
+                found = true;
+                break;
+            };
+            if (!found) return fail(a, conn, 400, "Pasta não encontrada no torrent.");
+        }
+        pack.path = body.path;
+        savePack(pack) catch return fail(a, conn, 500, "Não consegui salvar o conteúdo do pack.");
+        return sendJson(a, conn, 200, .{ .ok = true, .path = body.path });
     }
     if (post and eql(u8, path, "/api/packs/platform")) {
         const Request = struct { hash: []const u8 = "", platform: []const u8 = "" };
@@ -1162,8 +1218,9 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
                 if (t.name.len > 0) name = t.name;
                 state = t.state;
                 if (files(a, hash)) |entries| {
-                    total = entries.len;
-                    for (entries) |game| if (game.priority == 0) {
+                    const scoped = scopedFiles(a, entries, pack.path) catch entries;
+                    total = scoped.len;
+                    for (scoped) |game| if (game.priority == 0) {
                         cleared += 1;
                     };
                 } else |_| {}
@@ -1181,11 +1238,12 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         const offset = std.fmt.parseInt(usize, parameter(conn, "offset"), 10) catch 0;
         if (term.len > 200 or region.len > 32 or offset > 100_000) return fail(a, conn, 400, "Busca inválida.");
         const all = files(a, hash) catch return fail(a, conn, 502, "Não consegui listar o pack no qBittorrent.");
+        const scoped = scopedFiles(a, all, pack.path) catch return c.MHD_NO;
         const identified = identifyPack(a, pack, all) catch return c.MHD_NO;
         rememberName(hash, identified.name);
         if (!eql(u8, identified.name, pack.name) or !eql(u8, identified.platform, pack.platform)) savePack(identified) catch {};
         const needle = std.ascii.allocLowerString(a, term) catch return c.MHD_NO;
-        const regions = collectRegions(a, all) catch return c.MHD_NO;
+        const regions = collectRegions(a, scoped) catch return c.MHD_NO;
         const only_downloaded = eql(u8, parameter(conn, "status"), "downloaded");
         const only_active = eql(u8, parameter(conn, "status"), "active");
         const sync = eql(u8, parameter(conn, "sync"), "1");
@@ -1200,7 +1258,7 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         var downloaded: std.ArrayList(Game) = .empty;
         var downloaded_count: usize = 0;
         var total: usize = 0;
-        for (all) |game| {
+        for (scoped) |game| {
             if (!supported(game, "")) continue;
             if (eql(u8, pack.role, "games") and !eql(u8, media.fileKind(a, game.name) catch "", "base")) continue;
             const complete = game.priority > 0 and game.progress >= 1;
@@ -1236,8 +1294,9 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         if (pack.pending) return fail(a, conn, 409, "Aguarde o qBittorrent preparar o pack.");
         const destination = destinationFor(if (batch.destination.len == 0) "batocera" else batch.destination) orelse return fail(a, conn, 400, "Destino inválido.");
         const all = files(a, batch.pack) catch return fail(a, conn, 502, "qBittorrent indisponível.");
+        const scoped = scopedFiles(a, all, pack.path) catch return c.MHD_NO;
         var index = std.AutoHashMap(u32, Game).init(a);
-        for (all) |game| index.put(game.index, game) catch return c.MHD_NO;
+        for (scoped) |game| index.put(game.index, game) catch return c.MHD_NO;
         const companion_pack = eql(u8, pack.role, "companions");
         const updates_target = destinationFor("updates");
         var specs: std.ArrayList(JobSpec) = .empty;
@@ -1258,9 +1317,9 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         }
         var companions: usize = 0;
         if (!companion_pack and updates_target != null and bases.items.len > 0) {
-            var catalog = std.StringHashMap([]Game).init(a);
+            var catalog = std.StringHashMap([]const Game).init(a);
             for (bases.items) |base| {
-                for (all) |candidate| {
+                for (scoped) |candidate| {
                     const candidate_kind = media.fileKind(a, candidate.name) catch continue;
                     if (eql(u8, candidate_kind, "base")) continue;
                     if (!(media.companionOf(a, base.game.name, candidate.name) catch false)) continue;
@@ -1274,8 +1333,9 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
                     if (!eql(u8, other_platform, base.platform)) continue;
                     const entries = catalog.get(other.hash) orelse blk: {
                         const list = files(a, other.hash) catch continue;
-                        catalog.put(other.hash, list) catch return c.MHD_NO;
-                        break :blk list;
+                        const scoped_list = scopedFiles(a, list, other.path) catch list;
+                        catalog.put(other.hash, scoped_list) catch return c.MHD_NO;
+                        break :blk scoped_list;
                     };
                     for (entries) |candidate| {
                         const candidate_kind = media.fileKind(a, candidate.name) catch continue;
