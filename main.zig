@@ -1497,6 +1497,7 @@ fn scanUpdates(a: A, pack: Pack) !ScanResult {
         if (eql(u8, base_platform, "psvita")) {
             const base_key = try std.fmt.allocPrint(a, "{s}:{d}", .{ pack.hash, base.index });
             installed_title = installed.get(base_key) orelse "";
+            if (installed_title.len == 0) continue;
         }
         for (scoped) |candidate| {
             if (eql(u8, candidate.name, base.name)) continue;
