@@ -1,0 +1,7 @@
+*
+!Makefile
+!bindings.h
+!main.zig
+!static
+!static/**
+!Dockerfile

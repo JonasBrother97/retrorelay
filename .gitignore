@@ -1,0 +1,10 @@
+/retrorelay
+/retrorelay.o
+/.zig-cache/
+/zig-out/
+*.db
+*.db-*
+*.db.lock
+.env
+/bindings.zig
+/bindings.zig.tmp

@@ -1,0 +1,33 @@
+:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#12151b;color:#f3f1ec;--accent:#e2bb79;--line:#343942;--muted:#b8bec9}
+*{box-sizing:border-box}
+body{margin:0}
+.wrap{max-width:960px;margin:auto;padding-inline:24px}
+header{border-bottom:1px solid var(--line);background:#191d25}
+.brand{display:flex;align-items:center;gap:12px;height:68px}
+.brand strong{letter-spacing:.03em}
+.brand a{margin-left:auto;color:var(--accent);text-decoration:none}
+.mark{display:grid;place-items:center;width:35px;height:35px;border-radius:9px;color:#211a12;background:var(--accent);font-weight:900}
+#badge{margin-left:6px;padding:2px 8px;background:#383128;border-radius:12px}
+main{padding-bottom:50px}
+section{padding-top:28px}
+h1{font-size:clamp(1.8rem,4vw,2.7rem);margin:10px 0 24px;letter-spacing:-.035em}
+h2{font-size:1.45rem}
+form{display:grid;grid-template-columns:minmax(155px,1fr) 2fr auto;gap:12px;align-items:end}
+label{display:grid;gap:8px;font-size:.9rem;color:var(--muted)}
+button,input,select{min-height:43px;border:1px solid var(--line);border-radius:8px;font:inherit;padding:9px 12px;color:inherit;background:#20252e}
+button{cursor:pointer}
+button:hover:not(:disabled){border-color:var(--accent)}
+button:disabled{opacity:.5;cursor:default}
+form button,.action{background:var(--accent);color:#201913;border-color:transparent;font-weight:650}
+#status,#queue-status,.meta{color:var(--muted);font-size:.9rem}
+#games,#jobs{border-top:1px solid var(--line)}
+.row{display:flex;gap:14px;align-items:center;justify-content:space-between;padding:12px 0;border-bottom:1px solid var(--line)}
+.row strong{overflow-wrap:anywhere}
+.meta{margin-top:5px;overflow-wrap:anywhere}
+.action{flex:none}
+#pagination{display:flex;gap:8px;margin-top:12px}
+#queue{scroll-margin-top:12px}
+[data-state=ready]{color:#a8dcb2}
+[data-state=error]{color:#ffb8a8}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+@media(max-width:560px){.wrap{padding-inline:16px}form{grid-template-columns:1fr auto}form label:first-child{grid-column:1/-1}.row{gap:8px}.action{max-width:42%;font-size:.85rem}}

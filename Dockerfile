@@ -1,0 +1,27 @@
+FROM debian:trixie-slim AS build
+ARG ZIG_VERSION=0.17.1
+ARG ZIG_SHA256=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates curl xz-utils make libc6-dev libcurl4-openssl-dev \
+      libarchive-dev libsqlite3-dev libmicrohttpd-dev \
+    && rm -rf /var/lib/apt/lists/*
+RUN curl --proto '=https' --proto-redir '=https' -fsSL \
+      "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" -o /tmp/zig.tar.xz \
+    && echo "${ZIG_SHA256}  /tmp/zig.tar.xz" | sha256sum -c - \
+    && mkdir /opt/zig && tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1
+WORKDIR /src
+COPY Makefile bindings.h main.zig ./
+COPY static/ static/
+RUN make ZIG=/opt/zig/zig
+
+FROM debian:trixie-slim
+LABEL org.opencontainers.image.source="https://github.com/JonasBrother97/retrorelay"
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates libcurl4t64 libarchive13t64 libsqlite3-0 libmicrohttpd12t64 \
+    && rm -rf /var/lib/apt/lists/* \
+    && install -d -o 1000 -g 1000 /data
+COPY --from=build /src/retrorelay /usr/local/bin/retrorelay
+ENV BIND_ADDRESS=0.0.0.0 PORT=8686 DOWNLOADS_DIR=/downloads BATOCERA_ROMS_DIR=/roms RELAY_DB=/data/retrorelay.db
+USER 1000:1000
+EXPOSE 8686
+ENTRYPOINT ["/usr/local/bin/retrorelay"]
