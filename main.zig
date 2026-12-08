@@ -439,6 +439,18 @@ fn stagePack(a: A, pack: Pack, t: Torrent) !void {
     try savePack(try identifyPack(a, ready, entries));
 }
 
+fn inRegion(name: []const u8, region: []const u8) bool {
+    if (region.len == 0) return true;
+    var from: usize = 0;
+    while (std.mem.indexOfScalarPos(u8, name, from, '(')) |open| {
+        const close = std.mem.indexOfScalarPos(u8, name, open + 1, ')') orelse return false;
+        var parts = std.mem.splitScalar(u8, name[open + 1 .. close], ',');
+        while (parts.next()) |part| if (std.ascii.eqlIgnoreCase(std.mem.trim(u8, part, " \t"), region)) return true;
+        from = close + 1;
+    }
+    return false;
+}
+
 fn safeRelative(path: []const u8) bool {
     var each = std.mem.splitScalar(u8, path, '/');
     while (each.next()) |p| {
@@ -962,8 +974,9 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         const pack = (packFor(a, hash) catch return fail(a, conn, 500, "Banco de packs indisponível.")) orelse return fail(a, conn, 404, "Pack não configurado.");
         if (pack.pending) return sendJson(a, conn, 200, .{ .items = [_]Game{}, .total = @as(usize, 0), .next = @as(?usize, null), .pending = true });
         const term = parameter(conn, "q");
+        const region = parameter(conn, "region");
         const offset = std.fmt.parseInt(usize, parameter(conn, "offset"), 10) catch 0;
-        if (term.len > 200 or offset > 100_000) return fail(a, conn, 400, "Busca inválida.");
+        if (term.len > 200 or region.len > 32 or offset > 100_000) return fail(a, conn, 400, "Busca inválida.");
         const all = files(a, hash) catch return fail(a, conn, 502, "Não consegui listar o pack no qBittorrent.");
         const identified = identifyPack(a, pack, all) catch return c.MHD_NO;
         rememberName(hash, identified.name);
@@ -995,6 +1008,7 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
             const leaf = std.fs.path.basename(game.name);
             const lower = std.ascii.allocLowerString(a, leaf) catch return c.MHD_NO;
             if (std.mem.indexOf(u8, lower, needle) == null) continue;
+            if (!inRegion(leaf, region)) continue;
             if (total >= offset and out.items.len < 35)
                 out.append(a, displayGame(a, game, identified) catch return c.MHD_NO) catch return c.MHD_NO;
             total += 1;

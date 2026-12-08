@@ -5,7 +5,7 @@ const selected = new Map();
 const ignored = new Set();
 const synced = new Set();
 let offset = 0, nextOffset = null, searchId = 0, metadataTimer, nameTimer;
-let search = {pack:'', term:'', status:''};
+let search = {pack:'', term:'', status:'', region:''};
 let options, loadedGames = [], savePath = '', activeJobs = new Map();
 const bytes = value => new Intl.NumberFormat('pt-BR', {maximumFractionDigits:2})
   .format(value / (value < 1024 ** 3 ? 1024 ** 2 : 1024 ** 3)) + (value < 1024 ** 3 ? ' MiB' : ' GiB');
@@ -134,7 +134,7 @@ async function list(page = 0, forceSync = false) {
   $('downloaded-games').setAttribute('aria-pressed',String(active.status === 'downloaded'));
   $('downloading-games').setAttribute('aria-pressed',String(active.status === 'active'));
   try {
-    const data = await api('/api/files?' + new URLSearchParams({pack:active.pack,q:active.term,offset:page,status:active.status,sync:forceSync || !synced.has(active.pack) || active.status === 'downloaded' ? '1' : '0'}));
+    const data = await api('/api/files?' + new URLSearchParams({pack:active.pack,q:active.term,region:active.region,offset:page,status:active.status,sync:forceSync || !synced.has(active.pack) || active.status === 'downloaded' ? '1' : '0'}));
     if (id !== searchId) return;
     if (data.pending) {
       $('games').replaceChildren(); savePath = '';
@@ -211,8 +211,8 @@ async function addTorrent(body, type) {
   try {
     const pack = await api('/api/packs',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':type},body});
     await loadPacks(pack.hash);
-    $('query').value=''; $('torrent-link').value=''; $('torrent-file').value='';
-    search = {pack:pack.hash,term:'',status:''};
+    $('query').value=''; $('torrent-link').value=''; $('torrent-file').value=''; $('region').value='';
+    search = {pack:pack.hash,term:'',status:'',region:''};
     $('add-status').textContent = 'Pack adicionado à lista.';
     await list();
   } catch (error) { $('add-status').textContent=error.message; }
@@ -228,11 +228,11 @@ $('torrent-file').addEventListener('change',() => {
 });
 $('search-form').addEventListener('submit',event => {
   event.preventDefault();
-  search={...search,pack:$('pack').value,term:$('query').value.trim()};
+  search={...search,pack:$('pack').value,term:$('query').value.trim(),region:$('region').value};
   list();
 });
 $('pack').addEventListener('change',() => {
-  search={...search,pack:$('pack').value,term:$('query').value.trim()};
+  search={...search,pack:$('pack').value,term:$('query').value.trim(),region:$('region').value};
   list();
 });
 $('rename-pack').addEventListener('click',() => {
