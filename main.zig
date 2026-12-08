@@ -533,20 +533,8 @@ fn stagePack(a: A, pack: Pack, t: Torrent) !void {
 fn collectRegions(a: A, entries: []const Game) ![]const []const u8 {
     var found = std.StringHashMap(void).init(a);
     for (entries) |game| {
-        const name = std.fs.path.basename(game.name);
-        var from: usize = 0;
-        while (std.mem.indexOfScalarPos(u8, name, from, '(')) |open| {
-            const close = std.mem.indexOfScalarPos(u8, name, open + 1, ')') orelse break;
-            var parts = std.mem.splitScalar(u8, name[open + 1 .. close], ',');
-            while (parts.next()) |part| {
-                const trimmed = std.mem.trim(u8, part, " \t");
-                for (media.regions) |region| if (std.ascii.eqlIgnoreCase(trimmed, region)) {
-                    try found.put(region, {});
-                    break;
-                };
-            }
-            from = close + 1;
-        }
+        const regions = try media.regionsOf(a, game.name);
+        for (regions) |region| try found.put(region, {});
     }
     var out: std.ArrayList([]const u8) = .empty;
     for (media.regions) |region| if (found.contains(region)) try out.append(a, region);

@@ -224,14 +224,27 @@ pub const regions = [_][]const u8{
     "South Africa", "India",          "New Zealand",
 };
 
+const Group = struct { start: usize, end: usize, next: usize };
+
+fn nextGroup(name: []const u8, from: usize) ?Group {
+    var at = from;
+    while (at < name.len) : (at += 1) {
+        const open = name[at];
+        if (open != '(' and open != '[') continue;
+        const close_char: u8 = if (open == '(') ')' else ']';
+        const close = std.mem.indexOfScalarPos(u8, name, at + 1, close_char) orelse return null;
+        return .{ .start = at + 1, .end = close, .next = close + 1 };
+    }
+    return null;
+}
+
 pub fn hasRegion(name: []const u8, region: []const u8) bool {
     if (region.len == 0) return true;
     var from: usize = 0;
-    while (std.mem.indexOfScalarPos(u8, name, from, '(')) |open| {
-        const close = std.mem.indexOfScalarPos(u8, name, open + 1, ')') orelse return false;
-        var parts = std.mem.splitScalar(u8, name[open + 1 .. close], ',');
+    while (nextGroup(name, from)) |group| {
+        var parts = std.mem.splitScalar(u8, name[group.start..group.end], ',');
         while (parts.next()) |part| if (std.ascii.eqlIgnoreCase(std.mem.trim(u8, part, " \t"), region)) return true;
-        from = close + 1;
+        from = group.next;
     }
     return false;
 }
@@ -244,9 +257,8 @@ fn appendRegion(a: std.mem.Allocator, out: *std.ArrayList([]const u8), region: [
 pub fn regionsOf(a: std.mem.Allocator, name: []const u8) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     var from: usize = 0;
-    while (std.mem.indexOfScalarPos(u8, name, from, '(')) |open| {
-        const close = std.mem.indexOfScalarPos(u8, name, open + 1, ')') orelse break;
-        var parts = std.mem.splitScalar(u8, name[open + 1 .. close], ',');
+    while (nextGroup(name, from)) |group| {
+        var parts = std.mem.splitScalar(u8, name[group.start..group.end], ',');
         while (parts.next()) |part| {
             const trimmed = std.mem.trim(u8, part, " \t");
             for (regions) |region| if (std.ascii.eqlIgnoreCase(trimmed, region)) {
@@ -254,7 +266,7 @@ pub fn regionsOf(a: std.mem.Allocator, name: []const u8) ![]const []const u8 {
                 break;
             };
         }
-        from = close + 1;
+        from = group.next;
     }
     return out.items;
 }
@@ -269,11 +281,11 @@ pub fn sameRegion(a: std.mem.Allocator, base: []const u8, companion: []const u8)
 
 pub fn fileKind(a: std.mem.Allocator, name: []const u8) ![]const u8 {
     const lower = try std.ascii.allocLowerString(a, name);
-    if (std.mem.indexOf(u8, lower, "[upd]") != null or std.mem.indexOf(u8, lower, "[update]") != null or
-        std.mem.indexOf(u8, lower, "[updates]") != null or std.mem.indexOf(u8, lower, "(update)") != null) return "update";
-    if (std.mem.indexOf(u8, lower, "[dlc]") != null or std.mem.indexOf(u8, lower, "(dlc)") != null or
-        std.mem.indexOf(u8, lower, "[addon]") != null or std.mem.indexOf(u8, lower, "(addon)") != null or
-        std.mem.indexOf(u8, lower, "(add-on)") != null) return "dlc";
+    if (std.mem.indexOf(u8, lower, "[upd") != null or std.mem.indexOf(u8, lower, "(update") != null or
+        std.mem.indexOf(u8, lower, "[patch") != null or std.mem.indexOf(u8, lower, "(patch") != null) return "update";
+    if (std.mem.indexOf(u8, lower, "[dlc") != null or std.mem.indexOf(u8, lower, "(dlc") != null or
+        std.mem.indexOf(u8, lower, "[addon") != null or std.mem.indexOf(u8, lower, "(addon") != null or
+        std.mem.indexOf(u8, lower, "(add-on") != null) return "dlc";
     return "base";
 }
 
@@ -446,4 +458,14 @@ test "PlayStation Portable names are base games" {
     const a = arena.allocator();
     try std.testing.expectEqualStrings("base", try fileKind(a, "Minerva_Myrient/Redump/Sony - PlayStation Portable/Example (Europe).zip"));
     try std.testing.expectEqualStrings("base", try fileKind(a, "Minerva_Myrient/Redump/Sony - PlayStation Portable/Example II (USA).zip"));
+}
+
+test "Bracket regions, patch tags and Vita update matching" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expect(hasRegion("10 Second Ninja X [PCSE00890] [USA] [PATCH].zip", "USA"));
+    try std.testing.expectEqualStrings("update", try fileKind(a, "set/Sony Playstation Vita [UPDATES]/10 Second Ninja X [USA] [PATCH].zip"));
+    try std.testing.expectEqualStrings("dlc", try fileKind(a, "set/Angel [PCSE00881] [USA] [DLC-GALGUNWDLC001001].zip"));
+    try std.testing.expect(try companionOf(a, "10 Second Ninja X (USA).zip", "10 Second Ninja X [PCSE00890] [USA] [PATCH] [v1.01] [NoNpDRM].zip"));
 }
