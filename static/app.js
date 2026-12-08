@@ -6,7 +6,7 @@ const ignored = new Set();
 const synced = new Set();
 let offset = 0, nextOffset = null, searchId = 0, metadataTimer, nameTimer;
 let search = {pack:'', term:'', status:''};
-let options, loadedGames = [], savePath = '';
+let options, loadedGames = [], savePath = '', activeJobs = new Map();
 const bytes = value => new Intl.NumberFormat('pt-BR', {maximumFractionDigits:2})
   .format(value / (value < 1024 ** 3 ? 1024 ** 2 : 1024 ** 3)) + (value < 1024 ** 3 ? ' MiB' : ' GiB');
 const percent = value => new Intl.NumberFormat('pt-BR', {style:'percent', maximumFractionDigits:1}).format(value);
@@ -62,8 +62,9 @@ function renderGames(items, active) {
     const old = selected.get(k);
     const card = element('div','','row');
     const label = element('label','','pick');
+    const activeState = activeJobs.get(game.index);
     const box = element('input');
-    box.type = 'checkbox'; box.checked = !!old;
+    box.type = 'checkbox'; box.checked = !!old || !!activeState; box.disabled = !!activeState;
     const text = element('span');
     const name = element('strong',game.name);
     const detail = element('span','','meta');
@@ -86,7 +87,7 @@ function renderGames(items, active) {
     }
     const caption = () => {
       detail.textContent = [bytes(game.size), game.progress > 0 ? percent(game.progress) : '',
-        ...metadata(game.name), game.priority > 0 ? 'Marcado no qBittorrent' : '', actionFor(game,platformValue())].filter(Boolean).join(' · ');
+        ...metadata(game.name), game.priority > 0 ? 'Marcado no qBittorrent' : '', activeState ? 'Importação: ' + (stateNames[activeState] || activeState) : '', actionFor(game,platformValue())].filter(Boolean).join(' · ');
     };
     const change = () => {
       if (box.checked) {
@@ -115,7 +116,7 @@ function syncCompleted(pack, games) {
   }
   for (const game of games) {
     const key = keyOf(pack,game.index);
-    if (!selected.has(key) && !ignored.has(key)) {
+    if (!selected.has(key) && !ignored.has(key) && !activeJobs.has(game.index)) {
       selected.set(key,{pack,index:game.index,name:game.name,size:game.size,platform:game.platform,automatic:true});
     }
   }
@@ -131,6 +132,7 @@ async function list(page = 0, forceSync = false) {
   $('status').textContent = 'Consultando o qBittorrent…';
   $('all-games').setAttribute('aria-pressed',String(active.status === ''));
   $('downloaded-games').setAttribute('aria-pressed',String(active.status === 'downloaded'));
+  $('downloading-games').setAttribute('aria-pressed',String(active.status === 'active'));
   try {
     const data = await api('/api/files?' + new URLSearchParams({pack:active.pack,q:active.term,offset:page,status:active.status,sync:forceSync || !synced.has(active.pack) || active.status === 'downloaded' ? '1' : '0'}));
     if (id !== searchId) return;
@@ -144,8 +146,10 @@ async function list(page = 0, forceSync = false) {
       }, 6000);
       return;
     }
+    activeJobs = new Map((data.active || []).map(job => [job.index,job.state]));
     if (data.downloaded) syncCompleted(active.pack,data.downloaded);
     $('downloaded-games').textContent = `Baixados (${data.downloaded_count})`;
+    $('downloading-games').textContent = `Baixando (${data.active_count || 0})`;
     const packOption = [...$('pack').options].find(option => option.value === active.pack);
     if (packOption && data.pack_name) packOption.text = data.pack_name;
     offset = page; nextOffset = data.next; loadedGames = data.items; savePath = data.save_path;
@@ -164,6 +168,8 @@ async function enqueue(item,destination) {
 async function refreshJobs() {
   try {
     const jobs = await api('/api/jobs');
+    const activeCount = jobs.filter(job => job.hash === search.pack && ['queued','downloading','preparing'].includes(job.state)).length;
+    $('downloading-games').textContent = `Baixando (${activeCount})`;
     $('jobs').replaceChildren();
     $('badge').textContent = jobs.filter(job => !['ready','error'].includes(job.state)).length;
     $('queue-status').textContent = jobs.length ? '' : 'Nada na fila.';
@@ -278,6 +284,7 @@ $('qbit-test').addEventListener('click',qbitStatus);
 $('destination').addEventListener('change',updateSelection);
 $('all-games').addEventListener('click',() => {search.status='';list()});
 $('downloaded-games').addEventListener('click',() => {search.status='downloaded';list()});
+$('downloading-games').addEventListener('click',() => {search.status='active';list()});
 $('reload-pack').addEventListener('click',() => list(0,true));
 $('prev').addEventListener('click',() => list(Math.max(0,offset-35)));
 $('next').addEventListener('click',() => {if(nextOffset!==null) list(nextOffset)});

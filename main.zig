@@ -11,6 +11,7 @@ const Selection = struct { file: u32, platform: []const u8 = "" };
 const Batch = struct { pack: []const u8, destination: []const u8 = "batocera", items: []const Selection };
 const Planned = struct { game: Game, platform: []const u8 };
 const Job = struct { hash: []const u8, idx: u32, name: []const u8, state: []const u8, progress: f64, detail: []const u8, platform: []const u8, destination: []const u8 };
+const ActiveJob = struct { index: u32, state: []const u8 };
 const Config = struct {
     packs: []const Pack,
     url: []const u8,
@@ -969,7 +970,15 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         if (!eql(u8, identified.name, pack.name) or !eql(u8, identified.platform, pack.platform)) savePack(identified) catch {};
         const needle = std.ascii.allocLowerString(a, term) catch return c.MHD_NO;
         const only_downloaded = eql(u8, parameter(conn, "status"), "downloaded");
+        const only_active = eql(u8, parameter(conn, "status"), "active");
         const sync = eql(u8, parameter(conn, "sync"), "1");
+        const active_jobs = jobs(a, true) catch return fail(a, conn, 500, "Banco de tarefas indisponível.");
+        var active_map = std.AutoHashMap(u32, []const u8).init(a);
+        var active_list: std.ArrayList(ActiveJob) = .empty;
+        for (active_jobs) |job| if (eql(u8, job.hash, hash)) {
+            active_map.put(job.idx, job.state) catch return c.MHD_NO;
+            active_list.append(a, .{ .index = job.idx, .state = job.state }) catch return c.MHD_NO;
+        };
         var out: std.ArrayList(Game) = .empty;
         var downloaded: std.ArrayList(Game) = .empty;
         var downloaded_count: usize = 0;
@@ -982,6 +991,7 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
                 if (sync) downloaded.append(a, displayGame(a, game, identified) catch return c.MHD_NO) catch return c.MHD_NO;
             }
             if (only_downloaded and !complete) continue;
+            if (only_active and !active_map.contains(game.index)) continue;
             const leaf = std.fs.path.basename(game.name);
             const lower = std.ascii.allocLowerString(a, leaf) catch return c.MHD_NO;
             if (std.mem.indexOf(u8, lower, needle) == null) continue;
@@ -995,7 +1005,7 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
             save_path = t.save_path;
             break;
         };
-        return sendJson(a, conn, 200, .{ .items = out.items, .total = total, .next = if (offset + out.items.len < total) offset + out.items.len else null, .save_path = save_path, .pack_name = packLabel(hash, identified.name), .downloaded_count = downloaded_count, .downloaded = if (sync) downloaded.items else null, .pending = false });
+        return sendJson(a, conn, 200, .{ .items = out.items, .total = total, .next = if (offset + out.items.len < total) offset + out.items.len else null, .save_path = save_path, .pack_name = packLabel(hash, identified.name), .downloaded_count = downloaded_count, .downloaded = if (sync) downloaded.items else null, .active = active_list.items, .active_count = active_map.count(), .pending = false });
     }
     if (post and eql(u8, path, "/api/jobs")) {
         const batch: Batch = if (upload.bytes.items.len > 0)

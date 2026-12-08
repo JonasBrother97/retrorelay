@@ -33,6 +33,7 @@ def main():
     psp = "5" * 40
     xbox360 = "6" * 40
     saturn = "7" * 40
+    slow = "8" * 40
     vita_game = "No-Intro/Sony - PlayStation Vita (PSN) (Content)/Example (Europe).zip"
     files = {
         ps1: [dict(index=1, name="pack/Example (USA).zip", progress=0, priority=0, size=0),
@@ -47,6 +48,7 @@ def main():
               dict(index=7, name="Minerva_Myrient/Redump/Sony - PlayStation Portable/Example II (USA).zip", progress=0, priority=0, size=13)],
         xbox360: [dict(index=10, name="Minerva_Myrient/Redump/Microsoft - Xbox 360/Example (USA).zip", progress=0, priority=0, size=14)],
         saturn: [dict(index=11, name="Redump/Sega - Saturn/Example (USA).zip", progress=0, priority=0, size=0)],
+        slow: [dict(index=12, name="Slow/Example.zip", progress=0.5, priority=1, size=100)],
     }
     torrents = {
         ps1: dict(hash=ps1, name="Sony PlayStation", state="stoppedDL", save_path="/downloads/torrents/ps1"),
@@ -56,6 +58,7 @@ def main():
     torrents[psp] = dict(hash=psp, name="Minerva_Myrient", state="stoppedDL", save_path="/downloads/torrents/psp")
     torrents[xbox360] = dict(hash=xbox360, name="Minerva_Myrient", state="stoppedDL", save_path="/downloads/torrents/xbox360")
     torrents[saturn] = dict(hash=saturn, name="Minerva_Myrient", state="stoppedDL", save_path="/downloads/torrents/saturn")
+    torrents[slow] = dict(hash=slow, name="Slow", state="uploading", save_path="/downloads/torrents/slow")
     mutations = []
 
     class Qbit(BaseHTTPRequestHandler):
@@ -154,6 +157,7 @@ def main():
             conn.execute("INSERT INTO packs VALUES(?,?,'Minerva_Myrient',0)", (psp, ""))
             conn.execute("INSERT INTO packs VALUES(?,?,'',0)", (xbox360, ""))
             conn.execute("INSERT INTO packs VALUES(?,?,'',0)", (saturn, ""))
+            conn.execute("INSERT INTO packs VALUES(?,?,'Slow',0)", (slow, "snes"))
         port = available_port()
         env = dict(os.environ, QBIT_URL=f"http://127.0.0.1:{client.server_port}", QBIT_API_KEY="fixture",
             RELAY_DB=str(db), PORT=str(port), DOWNLOADS_DIR=str(root / "downloads"), BATOCERA_ROMS_DIR=str(root / "roms"),
@@ -269,6 +273,12 @@ def main():
             assert (root / "roms/psp/Example (Europe)/Example (Europe).iso").read_bytes() == b"psp-fixture"
             assert (root / "roms/saturn/Example (USA)/Disc.cue").is_file()
             assert (root / "roms/saturn/Example (USA)/Disc.bin").read_bytes() == b"saturn-fixture"
+            assert enqueue(slow, 12)["ok"]
+            wait_for(lambda: any(j["idx"] == 12 and j["state"] == "downloading" for j in req("/api/jobs")))
+            active = req("/api/files?" + urlencode(dict(pack=slow,status="active")))
+            assert active["active_count"] == 1
+            assert [g["index"] for g in active["items"]] == [12]
+            assert {j["index"] for j in active["active"]} == {12}
             assert not (root / "roms/ps2/Unsafe").exists()
             assert files[ps1][1]["priority"] == 1 and archive.exists()
             assert [event[0] for event in mutations].count("add") == 2
