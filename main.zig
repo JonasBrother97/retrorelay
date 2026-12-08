@@ -206,10 +206,17 @@ fn removeOutput(a: A, name: []const u8, platform: []const u8, destination: []con
         const base = std.fs.path.basename(name);
         if (!safeRelative(base)) return;
         const path = try std.fmt.allocPrintSentinel(a, "{s}/{s}/{s}", .{ target.root, platform, base }, 0);
-        if (!nested(target.root, path)) return;
-        if (c.lstat(path.ptr, &info) != 0) return;
-        if ((info.st_mode & c.S_IFMT) == c.S_IFDIR) return;
-        if (c.unlink(path.ptr) != 0) return error.DeleteFailed;
+        if (nested(target.root, path) and c.lstat(path.ptr, &info) == 0) {
+            if ((info.st_mode & c.S_IFMT) == c.S_IFDIR) {
+                try removeTree(a, path);
+            } else if (c.unlink(path.ptr) != 0) return error.DeleteFailed;
+        }
+        const stem = std.fs.path.stem(base);
+        if (safeRelative(stem) and !std.mem.eql(u8, stem, base)) {
+            const dir = try std.fmt.allocPrintSentinel(a, "{s}/{s}/{s}", .{ target.root, platform, stem }, 0);
+            if (nested(target.root, dir) and c.lstat(dir.ptr, &info) == 0 and (info.st_mode & c.S_IFMT) == c.S_IFDIR)
+                try removeTree(a, dir);
+        }
         return;
     }
     const stem = std.fs.path.stem(std.fs.path.basename(name));
@@ -869,6 +876,34 @@ fn publishFlat(a: A, job: Job, t: Torrent, game: Game, target: Destination, plat
         return;
     }
     const local = try localPath(a, t, game);
+    if (eql(u8, platform, "xbox360") and eqExt(file_name, ".zip")) {
+        const stem = std.fs.path.stem(file_name);
+        if (!safeRelative(stem)) return error.UnsafePath;
+        const out_dir = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ parent, stem }, 0);
+        const out_location = try std.fmt.allocPrint(a, "{s}/{s}/{s}", .{ target.display, platform, stem });
+        if (c.lstat(out_dir.ptr, &st) == 0) {
+            if ((st.st_mode & c.S_IFMT) != c.S_IFDIR) return error.DestinationExists;
+            update(job, "ready", 1, out_location);
+            return;
+        }
+        const stage = try std.fmt.allocPrintSentinel(a, "{s}/.retrorelay-{s}-{d}", .{ parent, job.hash, job.idx }, 0);
+        if (c.lstat(stage.ptr, &st) == 0) {
+            if ((st.st_mode & c.S_IFMT) != c.S_IFDIR) return error.UnsafePath;
+            try removeTree(a, stage);
+        }
+        if (c.mkdir(stage.ptr, 0o755) != 0) return error.WriteFailed;
+        defer removeTree(a, stage) catch {};
+        try extractTree(a, local, stage);
+        if (c.renameat2(c.AT_FDCWD, stage.ptr, c.AT_FDCWD, out_dir.ptr, c.RENAME_NOREPLACE) != 0) {
+            if (c.lstat(out_dir.ptr, &st) == 0) {
+                update(job, "ready", 1, out_location);
+                return;
+            }
+            return error.PublicationFailed;
+        }
+        update(job, "ready", 1, out_location);
+        return;
+    }
     const temp = try std.fmt.allocPrintSentinel(a, "{s}/.retrorelay-{s}-{d}.tmp", .{ parent, job.hash, job.idx }, 0);
     if (!cfg.link or c.link(local.ptr, temp.ptr) != 0) try copyImage(local, temp);
     if (c.renameat2(c.AT_FDCWD, temp.ptr, c.AT_FDCWD, dest.ptr, c.RENAME_NOREPLACE) != 0) {
@@ -880,6 +915,61 @@ fn publishFlat(a: A, job: Job, t: Torrent, game: Game, target: Destination, plat
         return error.PublicationFailed;
     }
     update(job, "ready", 1, location);
+}
+
+fn mkdirDir(a: A, base: [:0]const u8, rel_dir: []const u8) !void {
+    if (rel_dir.len == 0) return;
+    var buf: std.ArrayList(u8) = .empty;
+    try buf.appendSlice(a, base);
+    var parts = std.mem.splitScalar(u8, rel_dir, '/');
+    while (parts.next()) |part| {
+        if (part.len == 0) continue;
+        try buf.append(a, '/');
+        try buf.appendSlice(a, part);
+        const path = try std.fmt.allocPrintSentinel(a, "{s}", .{buf.items}, 0);
+        _ = c.mkdir(path.ptr, 0o755);
+    }
+}
+
+fn extractTree(a: A, src: [:0]const u8, dest: [:0]const u8) !void {
+    const archive = c.archive_read_new() orelse return error.InvalidZip;
+    defer _ = c.archive_read_free(archive);
+    if (c.archive_read_support_format_zip(archive) != c.ARCHIVE_OK or
+        c.archive_read_open_filename(archive, src.ptr, 128 * 1024) != c.ARCHIVE_OK) return error.InvalidZip;
+    var entry: ?*c.struct_archive_entry = null;
+    var total: u64 = 0;
+    var count: usize = 0;
+    while (true) {
+        const result = c.archive_read_next_header(archive, &entry);
+        if (result == c.ARCHIVE_EOF) break;
+        if (result != c.ARCHIVE_OK) return error.InvalidZip;
+        const raw = c.archive_entry_pathname(entry);
+        if (raw == null) return error.InvalidZip;
+        const path = std.mem.trimEnd(u8, std.mem.span(raw), "/");
+        if (path.len == 0) continue;
+        if (!safeRelative(path)) return error.UnsafePath;
+        const kind = c.archive_entry_filetype(entry);
+        if (kind == 0o040000) {
+            try mkdirDir(a, dest, path);
+            continue;
+        }
+        if (kind != 0o100000 or c.archive_entry_hardlink(entry) != null) return error.UnsafePath;
+        if (std.fs.path.dirname(path)) |dir| try mkdirDir(a, dest, dir);
+        const target = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ dest, path }, 0);
+        const out = try outputFile(target);
+        defer _ = c.close(out);
+        var buffer: [128 * 1024]u8 = undefined;
+        while (true) {
+            const amount = c.archive_read_data(archive, &buffer, buffer.len);
+            if (amount < 0) return error.InvalidZip;
+            if (amount == 0) break;
+            total += @intCast(amount);
+            if (total > 24 * 1024 * 1024 * 1024) return error.ArchiveLimit;
+            try writeAll(out, buffer[0..@intCast(amount)]);
+        }
+        count += 1;
+        if (count > 4096) return error.ArchiveLimit;
+    }
 }
 
 fn publish(a: A, job: Job, t: Torrent, game: Game, platform: []const u8) !void {
