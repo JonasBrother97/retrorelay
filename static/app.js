@@ -206,25 +206,38 @@ async function loadPacks(prefer) {
   clearTimeout(nameTimer);
   if (waiting) nameTimer = setTimeout(() => loadPacks($('pack').value).catch(() => {}), 5000);
 }
-async function addTorrent(body, type) {
-  $('add-status').textContent = 'Enviando ao qBittorrent…';
-  try {
-    const pack = await api('/api/packs',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':type},body});
-    await loadPacks(pack.hash);
-    $('query').value=''; $('torrent-link').value=''; $('torrent-file').value=''; $('region').value='';
-    search = {pack:pack.hash,term:'',status:'',region:''};
-    $('add-status').textContent = 'Pack adicionado à lista.';
+let importing = false;
+async function addTorrents(items) {
+  if (importing || !items.length) return;
+  importing = true;
+  const added = [], failed = [];
+  for (const [i, item] of items.entries()) {
+    const label = item.label.length > 80 ? item.label.slice(0,77) + '…' : item.label;
+    $('add-status').textContent = `Importando ${i+1}/${items.length}…`;
+    try {
+      const pack = await api('/api/packs',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':item.type},body:item.body});
+      added.push(pack);
+    } catch (error) { failed.push(`${label}: ${error.message}`); }
+  }
+  importing = false;
+  $('query').value=''; $('torrent-link').value=''; $('torrent-file').value=''; $('region').value='';
+  if (added.length) {
+    const last = added[added.length-1];
+    await loadPacks(last.hash);
+    search = {pack:last.hash,term:'',status:'',region:''};
     await list();
-  } catch (error) { $('add-status').textContent=error.message; }
+  }
+  const ok = added.length ? `${added.length} pack(s) adicionado(s).` : 'Nenhum pack adicionado.';
+  $('add-status').textContent = failed.length ? `${ok} Falhas: ${failed.join(' · ')}` : ok;
 }
 $('add-form').addEventListener('submit',event => {
   event.preventDefault();
-  const link=$('torrent-link').value.trim();
-  if (link) addTorrent(link,'text/plain; charset=utf-8');
+  const links=$('torrent-link').value.split(/\s+/).filter(Boolean);
+  addTorrents(links.map(link => ({type:'text/plain; charset=utf-8',body:link,label:link})));
 });
 $('torrent-file').addEventListener('change',() => {
-  const file=$('torrent-file').files[0];
-  if (file) addTorrent(file,'application/x-bittorrent');
+  const files=[...$('torrent-file').files];
+  addTorrents(files.map(file => ({type:file.type || 'application/x-bittorrent',body:file,label:file.name})));
 });
 $('search-form').addEventListener('submit',event => {
   event.preventDefault();
