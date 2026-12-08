@@ -103,6 +103,9 @@ def main():
                 for index in action["id"][0].split("|"):
                     row = next(x for x in files[action["hash"][0]] if x["index"] == int(index))
                     row["priority"] = int(action["priority"][0])
+            elif endpoint == "delete":
+                assert action["deleteFiles"] in (["false"], ["true"])
+                torrents.pop(action["hashes"][0], None)
             elif endpoint == "start":
                 assert action["hashes"] in ([ps1], [gba], [psp], [saturn])
                 for row in files[action["hashes"][0]]:
@@ -190,6 +193,8 @@ def main():
             qbit = req("/api/qbit")
             assert qbit["ok"] and qbit["version"] == "v5.0.2" and qbit["api_version"] == "2.11.2"
             assert "fixture" not in json.dumps(qbit)
+            names = [p["name"] for p in req("/api/packs")]
+            assert names == sorted(names, key=str.casefold)
             wait_for(lambda: next(p for p in req("/api/packs") if p["hash"] == psp)["name"] == "Sony - PlayStation Portable")
             psp_results = req("/api/files?" + urlencode(dict(pack=psp)))
             assert psp_results["pack_name"] == "Sony - PlayStation Portable"
@@ -299,6 +304,11 @@ def main():
                 raise AssertionError("removed a configured pack")
             assert req("/api/packs/remove", json.dumps(dict(hash=xbox360)).encode(), "application/json")["ok"]
             assert not any(p["hash"] == xbox360 for p in req("/api/packs"))
+            assert xbox360 in torrents
+            assert req("/api/packs/remove", json.dumps(dict(hash=psp, mode="torrent")).encode(), "application/json")["ok"]
+            assert psp not in torrents and not any(p["hash"] == psp for p in req("/api/packs"))
+            assert req("/api/packs/remove", json.dumps(dict(hash=saturn, mode="files")).encode(), "application/json")["ok"]
+            assert saturn not in torrents and not any(p["hash"] == saturn for p in req("/api/packs"))
             assert not (root / "roms/ps2/Unsafe").exists()
             assert files[ps1][1]["priority"] == 1 and archive.exists()
             assert [event[0] for event in mutations].count("add") == 2

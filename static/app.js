@@ -292,20 +292,34 @@ $('rename-pack').addEventListener('click',() => {
   $('rename-dialog').showModal();
   $('rename-name').select();
 });
-$('remove-pack').addEventListener('click',async () => {
+$('remove-pack').addEventListener('click',() => {
   const hash=$('pack').value;
   if (!hash) return;
-  const name=$('pack').options[$('pack').selectedIndex]?.text || 'pack';
-  if (!confirm(`Remover "${name}" da lista do RetroRelay?\nO torrent continua no qBittorrent e os arquivos não são apagados.`)) return;
-  $('status').textContent='Removendo pack…';
+  $('remove-name').textContent=$('pack').options[$('pack').selectedIndex]?.text || 'pack';
+  document.querySelector('input[name=remove-mode][value=list]').checked=true;
+  $('remove-status').textContent='';
+  $('remove-dialog').showModal();
+});
+$('remove-cancel').addEventListener('click',() => $('remove-dialog').close());
+$('remove-form').addEventListener('submit',async event => {
+  event.preventDefault();
+  const hash=$('pack').value;
+  if (!hash) return;
+  const mode=document.querySelector('input[name=remove-mode]:checked').value;
+  if (mode==='files' && !confirm('Apagar também os arquivos baixados do qBittorrent? Esta ação não pode ser desfeita.')) return;
+  $('remove-submit').disabled=true;
   try {
-    await api('/api/packs/remove',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':'application/json'},body:JSON.stringify({hash})});
+    await api('/api/packs/remove',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':'application/json'},body:JSON.stringify({hash,mode})});
+    $('remove-dialog').close();
     await loadPacks('');
     const first=$('pack').value;
     search={pack:first,term:'',status:'',region:''};
     if (first) await list(); else { $('games').replaceChildren(); $('status').textContent='Nenhum pack na lista.'; }
-    $('status').textContent='Pack removido da lista. O torrent continua no qBittorrent.';
-  } catch (error) { $('status').textContent=error.message; }
+    $('status').textContent = mode==='files' ? 'Pack, torrent e arquivos removidos. Jogos já publicados no Batocera permanecem.'
+      : mode==='torrent' ? 'Pack e torrent removidos; arquivos baixados mantidos.'
+      : 'Pack removido da lista. O torrent continua no qBittorrent.';
+  } catch (error) { $('remove-status').textContent=error.message; }
+  finally { $('remove-submit').disabled=false; }
 });
 $('rename-cancel').addEventListener('click',() => $('rename-dialog').close());
 $('rename-form').addEventListener('submit',async event => {

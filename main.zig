@@ -936,6 +936,11 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         if (eql(u8, path, "/api/packs")) {
             const packs = packsAt(a) catch return fail(a, conn, 500, "Banco de packs indisponível.");
             for (packs) |*pack| pack.name = packLabel(pack.hash, pack.name);
+            std.mem.sort(Pack, packs, {}, struct {
+                fn lessThan(_: void, left: Pack, right: Pack) bool {
+                    return std.ascii.lessThanIgnoreCase(left.name, right.name);
+                }
+            }.lessThan);
             return sendJson(a, conn, 200, packs);
         }
         if (eql(u8, path, "/api/options")) {
@@ -969,12 +974,20 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         return sendJson(a, conn, 200, .{ .ok = true, .name = packLabel(body.hash, pack.name) });
     }
     if (post and eql(u8, path, "/api/packs/remove")) {
-        const body = jsonParse(struct { hash: []const u8 = "" }, a, upload.bytes.items) catch return fail(a, conn, 400, "Pedido de remoção inválido.");
+        const Request = struct { hash: []const u8 = "", mode: []const u8 = "list" };
+        const body = jsonParse(Request, a, upload.bytes.items) catch return fail(a, conn, 400, "Pedido de remoção inválido.");
         if (!media.validHash(body.hash)) return fail(a, conn, 400, "Pack inválido.");
+        const delete_files = eql(u8, body.mode, "files");
+        const torrent = delete_files or eql(u8, body.mode, "torrent");
+        if (!torrent and !eql(u8, body.mode, "list")) return fail(a, conn, 400, "Modo de remoção inválido.");
         for (cfg.packs) |configured_pack| if (eql(u8, configured_pack.hash, body.hash)) return fail(a, conn, 409, "Pack definido em RELAY_PACKS; remova da configuração.");
         _ = (packFor(a, body.hash) catch return fail(a, conn, 500, "Banco de packs indisponível.")) orelse return fail(a, conn, 404, "Pack não configurado.");
         const active = jobs(a, true) catch return fail(a, conn, 500, "Banco de tarefas indisponível.");
         for (active) |job| if (eql(u8, job.hash, body.hash)) return fail(a, conn, 409, "Há importações ativas para este pack.");
+        if (torrent) {
+            const form = std.fmt.allocPrint(a, "hashes={s}&deleteFiles={s}", .{ body.hash, if (delete_files) "true" else "false" }) catch return fail(a, conn, 500, "Não consegui preparar a remoção.");
+            _ = qbit(a, "delete", form) catch return fail(a, conn, 502, "Não consegui remover o torrent do qBittorrent.");
+        }
         removePack(body.hash) catch return fail(a, conn, 500, "Não consegui remover o pack.");
         setPackName(body.hash, "") catch {};
         return sendJson(a, conn, 200, .{ .ok = true });

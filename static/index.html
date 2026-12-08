@@ -41,6 +41,19 @@
 <div class="dialog-actions"><button id="rename-cancel" type="button">Cancelar</button><button type="submit">Salvar</button></div>
 </form>
 </dialog>
+<dialog id="remove-dialog" aria-labelledby="remove-title">
+<form id="remove-form">
+<h2 id="remove-title">Remover pack</h2>
+<p class="meta">Pack: <strong id="remove-name"></strong></p>
+<div class="remove-options">
+<label><input type="radio" name="remove-mode" value="list" checked><span>Somente da lista do RetroRelay<br><small>O torrent e os arquivos continuam no qBittorrent.</small></span></label>
+<label><input type="radio" name="remove-mode" value="torrent"><span>Da lista e do qBittorrent<br><small>O torrent sai do qBittorrent; os arquivos baixados são mantidos.</small></span></label>
+<label><input type="radio" name="remove-mode" value="files"><span>Da lista, do qBittorrent e apagar os arquivos<br><small>Apaga os dados baixados. Jogos já publicados no Batocera permanecem.</small></span></label>
+</div>
+<p id="remove-status" role="status"></p>
+<div class="dialog-actions"><button id="remove-cancel" type="button">Cancelar</button><button id="remove-submit" type="submit">Remover</button></div>
+</form>
+</dialog>
 <dialog id="qbit-dialog" aria-labelledby="qbit-title">
 <div class="dialog-body">
 <h2 id="qbit-title">qBittorrent</h2>
