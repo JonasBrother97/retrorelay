@@ -806,9 +806,7 @@ pub fn main() !void {
     }
     const packs = try jsonParse([]Pack, a, env("RELAY_PACKS", "[]"));
     for (packs, 0..) |pack, i| {
-        if ((pack.hash.len != 40 and pack.hash.len != 64) or
-            (!eql(u8, pack.platform, "psx") and !eql(u8, pack.platform, "ps2"))) return error.InvalidPack;
-        for (pack.hash) |ch| if (std.mem.indexOfScalar(u8, "0123456789abcdef", ch) == null) return error.InvalidPack;
+        if (!media.validHash(pack.hash) or media.platform(pack.platform) == null) return error.InvalidPack;
         for (packs[0..i]) |prior| if (eql(u8, prior.hash, pack.hash)) return error.InvalidPack;
     }
     const downloads = try real(a, try a.dupeSentinel(u8, env("DOWNLOADS_DIR", "./downloads"), 0));
