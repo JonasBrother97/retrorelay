@@ -3,13 +3,13 @@ const c = @import("bindings.zig");
 const media = @import("torrent.zig");
 const A = std.mem.Allocator;
 const eql = std.mem.eql;
-const Pack = struct { hash: []const u8, platform: []const u8, name: []const u8 = "", pending: bool = false };
-const Destination = struct { id: []const u8, label: []const u8, root: []const u8, display: []const u8 = "" };
+const Pack = struct { hash: []const u8, platform: []const u8, name: []const u8 = "", pending: bool = false, role: []const u8 = "games" };
+const Destination = struct { id: []const u8, label: []const u8, root: []const u8, display: []const u8 = "", flat: bool = false, hidden: bool = false };
 const Torrent = struct { hash: []const u8, save_path: []const u8, state: []const u8, name: []const u8 = "", tags: []const u8 = "" };
-const Game = struct { index: u32, name: []const u8, progress: f64, priority: u8, size: u64, platform: []const u8 = "", action: []const u8 = "" };
+const Game = struct { index: u32, name: []const u8, progress: f64, priority: u8, size: u64, platform: []const u8 = "", action: []const u8 = "", kind: []const u8 = "" };
 const Selection = struct { file: u32, platform: []const u8 = "" };
 const Batch = struct { pack: []const u8, destination: []const u8 = "batocera", items: []const Selection };
-const Planned = struct { game: Game, platform: []const u8 };
+const JobSpec = struct { hash: []const u8, game: Game, platform: []const u8, destination: []const u8 };
 const Job = struct { hash: []const u8, idx: u32, name: []const u8, state: []const u8, progress: f64, detail: []const u8, platform: []const u8, destination: []const u8 };
 const ActiveJob = struct { index: u32, state: []const u8 };
 const Config = struct {
@@ -123,7 +123,7 @@ fn qbitProbe(a: A, endpoint: []const u8) ![]const u8 {
 fn packsAt(a: A) ![]Pack {
     const db = try openDb();
     defer _ = c.sqlite3_close(db);
-    const s = try statement(db, "SELECT hash,platform,name,pending FROM packs ORDER BY rowid");
+    const s = try statement(db, "SELECT hash,platform,name,pending,role FROM packs ORDER BY rowid");
     defer _ = c.sqlite3_finalize(s);
     var out: std.ArrayList(Pack) = .empty;
     try out.appendSlice(a, cfg.packs);
@@ -137,7 +137,7 @@ fn packsAt(a: A) ![]Pack {
             exists = true;
             break;
         };
-        if (!exists) try out.append(a, .{ .hash = hash, .platform = try col(a, s, 1), .name = try col(a, s, 2), .pending = c.sqlite3_column_int(s, 3) != 0 });
+        if (!exists) try out.append(a, .{ .hash = hash, .platform = try col(a, s, 1), .name = try col(a, s, 2), .pending = c.sqlite3_column_int(s, 3) != 0, .role = try col(a, s, 4) });
     }
     return out.items;
 }
@@ -216,12 +216,13 @@ fn removeJobs(hash: []const u8) !void {
 fn savePack(pack: Pack) !void {
     const db = try openDb();
     defer _ = c.sqlite3_close(db);
-    const s = try statement(db, "INSERT INTO packs VALUES(?,?,?,?) ON CONFLICT(hash) DO UPDATE SET platform=excluded.platform,name=excluded.name,pending=excluded.pending");
+    const s = try statement(db, "INSERT INTO packs(hash,platform,name,pending,role) VALUES(?,?,?,?,?) ON CONFLICT(hash) DO UPDATE SET platform=excluded.platform,name=excluded.name,pending=excluded.pending,role=excluded.role");
     defer _ = c.sqlite3_finalize(s);
     bind(s, 1, pack.hash);
     bind(s, 2, pack.platform);
     bind(s, 3, pack.name);
     _ = c.sqlite3_bind_int(s, 4, @intFromBool(pack.pending));
+    bind(s, 5, pack.role);
     if (c.sqlite3_step(s) != c.SQLITE_DONE) return error.Database;
 }
 
@@ -356,7 +357,12 @@ fn migrate(db: *c.sqlite3) !void {
     const old = "CREATE TABLE IF NOT EXISTS jobs(hash TEXT NOT NULL,idx INTEGER NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL,progress REAL NOT NULL,detail TEXT NOT NULL,UNIQUE(hash,idx))";
     const new = "CREATE TABLE jobs_v2(hash TEXT NOT NULL,idx INTEGER NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL,progress REAL NOT NULL,detail TEXT NOT NULL,platform TEXT NOT NULL,destination TEXT NOT NULL,UNIQUE(hash,idx,destination))";
     if (c.sqlite3_exec(db, old, null, null, null) != c.SQLITE_OK or
-        c.sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS packs(hash TEXT PRIMARY KEY,platform TEXT NOT NULL,name TEXT NOT NULL,pending INTEGER NOT NULL)", null, null, null) != c.SQLITE_OK) return error.Database;
+        c.sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS packs(hash TEXT PRIMARY KEY,platform TEXT NOT NULL,name TEXT NOT NULL,pending INTEGER NOT NULL,role TEXT NOT NULL DEFAULT 'games')", null, null, null) != c.SQLITE_OK) return error.Database;
+    const pack_role = try statement(db, "SELECT 1 FROM pragma_table_info('packs') WHERE name='role'");
+    const role_result = c.sqlite3_step(pack_role);
+    _ = c.sqlite3_finalize(pack_role);
+    if (role_result == c.SQLITE_DONE and c.sqlite3_exec(db, "ALTER TABLE packs ADD COLUMN role TEXT NOT NULL DEFAULT 'games'", null, null, null) != c.SQLITE_OK) return error.Database;
+    if (role_result != c.SQLITE_ROW and role_result != c.SQLITE_DONE) return error.Database;
     const s = try statement(db, "SELECT 1 FROM pragma_table_info('jobs') WHERE name='destination'");
     const result = c.sqlite3_step(s);
     _ = c.sqlite3_finalize(s);
@@ -506,15 +512,6 @@ fn stagePack(a: A, pack: Pack, t: Torrent) !void {
     try savePack(try identifyPack(a, ready, entries));
 }
 
-const known_regions = [_][]const u8{
-    "USA",          "Europe",         "Japan",       "World",   "Asia",    "Australia",
-    "Brazil",       "Canada",         "Korea",       "China",   "Taiwan",  "Hong Kong",
-    "UK",           "United Kingdom", "France",      "Germany", "Spain",   "Italy",
-    "Netherlands",  "Sweden",         "Denmark",     "Norway",  "Finland", "Poland",
-    "Russia",       "Portugal",       "Greece",      "Ireland", "Mexico",  "Argentina",
-    "South Africa", "India",          "New Zealand",
-};
-
 fn collectRegions(a: A, entries: []const Game) ![]const []const u8 {
     var found = std.StringHashMap(void).init(a);
     for (entries) |game| {
@@ -525,7 +522,7 @@ fn collectRegions(a: A, entries: []const Game) ![]const []const u8 {
             var parts = std.mem.splitScalar(u8, name[open + 1 .. close], ',');
             while (parts.next()) |part| {
                 const trimmed = std.mem.trim(u8, part, " \t");
-                for (known_regions) |region| if (std.ascii.eqlIgnoreCase(trimmed, region)) {
+                for (media.regions) |region| if (std.ascii.eqlIgnoreCase(trimmed, region)) {
                     try found.put(region, {});
                     break;
                 };
@@ -534,20 +531,8 @@ fn collectRegions(a: A, entries: []const Game) ![]const []const u8 {
         }
     }
     var out: std.ArrayList([]const u8) = .empty;
-    for (known_regions) |region| if (found.contains(region)) try out.append(a, region);
+    for (media.regions) |region| if (found.contains(region)) try out.append(a, region);
     return out.items;
-}
-
-fn inRegion(name: []const u8, region: []const u8) bool {
-    if (region.len == 0) return true;
-    var from: usize = 0;
-    while (std.mem.indexOfScalarPos(u8, name, from, '(')) |open| {
-        const close = std.mem.indexOfScalarPos(u8, name, open + 1, ')') orelse return false;
-        var parts = std.mem.splitScalar(u8, name[open + 1 .. close], ',');
-        while (parts.next()) |part| if (std.ascii.eqlIgnoreCase(std.mem.trim(u8, part, " \t"), region)) return true;
-        from = close + 1;
-    }
-    return false;
 }
 
 fn safeRelative(path: []const u8) bool {
@@ -583,6 +568,7 @@ fn displayGame(a: A, game: Game, pack: Pack) !Game {
     view.name = std.fs.path.basename(game.name);
     view.platform = if (pack.platform.len > 0) pack.platform else try media.detect(a, game.name, pack.name);
     view.action = if (view.platform.len == 0) "" else if (direct(game.name, view.platform)) "copy" else "extract";
+    view.kind = media.fileKind(a, game.name) catch "";
     return view;
 }
 
@@ -634,19 +620,19 @@ fn jobs(a: A, active: bool) ![]Job {
     }
     return out.items;
 }
-fn putJobs(hash: []const u8, items: []const Planned, destination: []const u8) !void {
+fn putJobs(specs: []const JobSpec) !void {
     const db = try openDb();
     defer _ = c.sqlite3_close(db);
     if (c.sqlite3_exec(db, "BEGIN IMMEDIATE", null, null, null) != c.SQLITE_OK) return error.Database;
     errdefer _ = c.sqlite3_exec(db, "ROLLBACK", null, null, null);
     const s = try statement(db, "INSERT INTO jobs VALUES(?,?,?,'queued',0,'',?,?) ON CONFLICT(hash,idx,destination) DO UPDATE SET state='queued',detail='',platform=excluded.platform WHERE jobs.state='error' AND jobs.name=excluded.name");
     defer _ = c.sqlite3_finalize(s);
-    for (items) |item| {
-        bind(s, 1, hash);
-        _ = c.sqlite3_bind_int64(s, 2, item.game.index);
-        bind(s, 3, item.game.name);
-        bind(s, 4, item.platform);
-        bind(s, 5, destination);
+    for (specs) |spec| {
+        bind(s, 1, spec.hash);
+        _ = c.sqlite3_bind_int64(s, 2, spec.game.index);
+        bind(s, 3, spec.game.name);
+        bind(s, 4, spec.platform);
+        bind(s, 5, spec.destination);
         if (c.sqlite3_step(s) != c.SQLITE_DONE or c.sqlite3_reset(s) != c.SQLITE_OK) return error.Database;
     }
     if (c.sqlite3_exec(db, "COMMIT", null, null, null) != c.SQLITE_OK) return error.Database;
@@ -797,8 +783,52 @@ fn extract(a: A, src: [:0]const u8, stage: [:0]const u8, platform: []const u8) !
     for (names.items) |name| if (eqExt(name, ".cue")) try checkCue(a, stage, name);
 }
 
+fn localPath(a: A, t: Torrent, game: Game) ![:0]const u8 {
+    if (!eql(u8, t.save_path, cfg.remote) and !nested(cfg.remote, t.save_path)) return error.UnsafePath;
+    const suffix = if (t.save_path.len == cfg.remote.len) "" else t.save_path[cfg.remote.len + 1 ..];
+    if ((suffix.len > 0 and !safeRelative(suffix)) or !safeRelative(game.name)) return error.UnsafePath;
+    const local = if (suffix.len == 0)
+        try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ cfg.downloads, game.name }, 0)
+    else
+        try std.fmt.allocPrintSentinel(a, "{s}/{s}/{s}", .{ cfg.downloads, suffix, game.name }, 0);
+    if (!nested(cfg.downloads, try real(a, local))) return error.UnsafePath;
+    var st: c.struct_stat = undefined;
+    if (c.stat(local.ptr, &st) != 0 or (st.st_mode & c.S_IFMT) != c.S_IFREG or
+        st.st_size < 0 or @as(u64, @intCast(st.st_size)) != game.size) return error.PathUnavailable;
+    return local;
+}
+
+fn publishFlat(a: A, job: Job, t: Torrent, game: Game, target: Destination, platform: []const u8) !void {
+    if (!safeRelative(platform)) return error.UnsafePath;
+    const parent = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ target.root, platform }, 0);
+    _ = c.mkdir(parent.ptr, 0o755);
+    if (!eql(u8, try real(a, parent), parent)) return error.UnsafePath;
+    const file_name = std.fs.path.basename(game.name);
+    if (!safeRelative(file_name)) return error.UnsafePath;
+    const dest = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ parent, file_name }, 0);
+    const location = try std.fmt.allocPrint(a, "{s}/{s}/{s}", .{ target.display, platform, file_name });
+    var st: c.struct_stat = undefined;
+    if (c.lstat(dest.ptr, &st) == 0) {
+        update(job, "ready", 1, location);
+        return;
+    }
+    const local = try localPath(a, t, game);
+    const temp = try std.fmt.allocPrintSentinel(a, "{s}/.retrorelay-{s}-{d}.tmp", .{ parent, job.hash, job.idx }, 0);
+    if (!cfg.link or c.link(local.ptr, temp.ptr) != 0) try copyImage(local, temp);
+    if (c.renameat2(c.AT_FDCWD, temp.ptr, c.AT_FDCWD, dest.ptr, c.RENAME_NOREPLACE) != 0) {
+        _ = c.unlink(temp.ptr);
+        if (c.lstat(dest.ptr, &st) == 0) {
+            update(job, "ready", 1, location);
+            return;
+        }
+        return error.PublicationFailed;
+    }
+    update(job, "ready", 1, location);
+}
+
 fn publish(a: A, job: Job, t: Torrent, game: Game, platform: []const u8) !void {
     const target = destinationFor(job.destination) orelse return error.InvalidDestination;
+    if (target.flat) return publishFlat(a, job, t, game, target, platform);
     const parent = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ target.root, platform }, 0);
     _ = c.mkdir(parent.ptr, 0o755);
     if (!eql(u8, try real(a, parent), parent)) return error.UnsafePath;
@@ -821,16 +851,7 @@ fn publish(a: A, job: Job, t: Torrent, game: Game, platform: []const u8) !void {
         return;
     }
 
-    if (!eql(u8, t.save_path, cfg.remote) and !nested(cfg.remote, t.save_path)) return error.UnsafePath;
-    const suffix = if (t.save_path.len == cfg.remote.len) "" else t.save_path[cfg.remote.len + 1 ..];
-    if ((suffix.len > 0 and !safeRelative(suffix)) or !safeRelative(game.name)) return error.UnsafePath;
-    const local = if (suffix.len == 0)
-        try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ cfg.downloads, game.name }, 0)
-    else
-        try std.fmt.allocPrintSentinel(a, "{s}/{s}/{s}", .{ cfg.downloads, suffix, game.name }, 0);
-    if (!nested(cfg.downloads, try real(a, local))) return error.UnsafePath;
-    if (c.stat(local.ptr, &st) != 0 or (st.st_mode & c.S_IFMT) != c.S_IFREG or
-        st.st_size < 0 or @as(u64, @intCast(st.st_size)) != game.size) return error.PathUnavailable;
+    const local = try localPath(a, t, game);
     const stage = try std.fmt.allocPrintSentinel(a, "{s}/.retrorelay-{s}-{d}", .{ parent, job.hash, job.idx }, 0);
     if (c.lstat(stage.ptr, &st) == 0) {
         if ((st.st_mode & c.S_IFMT) != c.S_IFDIR) return error.UnsafePath;
@@ -989,6 +1010,14 @@ fn sameOrigin(conn: *c.struct_MHD_Connection) bool {
     return guard != null and eql(u8, std.mem.span(guard), "1");
 }
 
+fn addSpec(a: A, specs: *std.ArrayList(JobSpec), seen: *std.StringHashMap(void), hash: []const u8, game: Game, platform: []const u8, destination: []const u8) !bool {
+    const key = try std.fmt.allocPrint(a, "{s}:{d}", .{ hash, game.index });
+    if (seen.contains(key)) return false;
+    try seen.put(key, {});
+    try specs.append(a, .{ .hash = hash, .game = game, .platform = platform, .destination = destination });
+    return true;
+}
+
 fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const u8, method: [*c]const u8, _: [*c]const u8, data: [*c]const u8, upload_size: [*c]usize, context: [*c]?*anyopaque) callconv(.c) c.enum_MHD_Result {
     const conn = connection orelse return c.MHD_NO;
     const path = std.mem.span(url);
@@ -1002,7 +1031,7 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
     }
     const upload: *Upload = @ptrCast(@alignCast(context.*.?));
     if (upload_size.* != 0) {
-        const limit: usize = if (eql(u8, path, "/api/packs")) 32 * 1024 * 1024 else if (eql(u8, path, "/api/jobs") or eql(u8, path, "/api/packs/rename") or eql(u8, path, "/api/packs/remove")) 128 * 1024 else 0;
+        const limit: usize = if (eql(u8, path, "/api/packs")) 32 * 1024 * 1024 else if (eql(u8, path, "/api/jobs") or eql(u8, path, "/api/packs/rename") or eql(u8, path, "/api/packs/remove") or eql(u8, path, "/api/packs/role")) 128 * 1024 else 0;
         if (!post or !sameOrigin(conn) or upload_size.* > limit or upload.bytes.items.len > limit - upload_size.*) {
             upload.rejected = true;
         } else if (!upload.rejected) {
@@ -1061,6 +1090,17 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         if (trimmed.len > 0 and cleanName(trimmed) == null) return fail(a, conn, 400, "Nome inválido.");
         setPackName(body.hash, trimmed) catch return fail(a, conn, 500, "Não consegui salvar o nome.");
         return sendJson(a, conn, 200, .{ .ok = true, .name = packLabel(body.hash, pack.name) });
+    }
+    if (post and eql(u8, path, "/api/packs/role")) {
+        const Request = struct { hash: []const u8 = "", role: []const u8 = "" };
+        const body = jsonParse(Request, a, upload.bytes.items) catch return fail(a, conn, 400, "Pedido de papel inválido.");
+        if (!media.validHash(body.hash)) return fail(a, conn, 400, "Pack inválido.");
+        if (!eql(u8, body.role, "games") and !eql(u8, body.role, "companions")) return fail(a, conn, 400, "Papel inválido.");
+        for (cfg.packs) |configured_pack| if (eql(u8, configured_pack.hash, body.hash)) return fail(a, conn, 409, "Pack definido em RELAY_PACKS; o papel vem da configuração.");
+        var pack = (packFor(a, body.hash) catch return fail(a, conn, 500, "Banco de packs indisponível.")) orelse return fail(a, conn, 404, "Pack não configurado.");
+        pack.role = body.role;
+        savePack(pack) catch return fail(a, conn, 500, "Não consegui salvar o papel do pack.");
+        return sendJson(a, conn, 200, .{ .ok = true, .role = body.role });
     }
     if (post and eql(u8, path, "/api/packs/remove")) {
         const Request = struct { hash: []const u8 = "", mode: []const u8 = "list", delete_published: bool = false };
@@ -1147,6 +1187,7 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         var total: usize = 0;
         for (all) |game| {
             if (!supported(game, "")) continue;
+            if (eql(u8, pack.role, "games") and !eql(u8, media.fileKind(a, game.name) catch "", "base")) continue;
             const complete = game.priority > 0 and game.progress >= 1;
             if (complete) {
                 downloaded_count += 1;
@@ -1157,7 +1198,7 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
             const leaf = std.fs.path.basename(game.name);
             const lower = std.ascii.allocLowerString(a, leaf) catch return c.MHD_NO;
             if (std.mem.indexOf(u8, lower, needle) == null) continue;
-            if (!inRegion(leaf, region)) continue;
+            if (!media.hasRegion(leaf, region)) continue;
             if (total >= offset and out.items.len < 35)
                 out.append(a, displayGame(a, game, identified) catch return c.MHD_NO) catch return c.MHD_NO;
             total += 1;
@@ -1182,17 +1223,57 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         const all = files(a, batch.pack) catch return fail(a, conn, 502, "qBittorrent indisponível.");
         var index = std.AutoHashMap(u32, Game).init(a);
         for (all) |game| index.put(game.index, game) catch return c.MHD_NO;
-        var planned: std.ArrayList(Planned) = .empty;
+        const companion_pack = eql(u8, pack.role, "companions");
+        const updates_target = destinationFor("updates");
+        var specs: std.ArrayList(JobSpec) = .empty;
+        var bases: std.ArrayList(JobSpec) = .empty;
+        var seen = std.StringHashMap(void).init(a);
         for (batch.items) |item| {
             const game = index.get(item.file) orelse return fail(a, conn, 404, "Arquivo não encontrado no pack.");
             const detected = if (pack.platform.len > 0) pack.platform else media.detect(a, game.name, pack.name) catch return c.MHD_NO;
             const selected_platform = if (item.platform.len > 0) item.platform else detected;
             if (media.platform(selected_platform) == null) return fail(a, conn, 400, "Escolha o console para cada jogo.");
             if (!supported(game, selected_platform)) return fail(a, conn, 400, "Formato incompatível com o console.");
-            planned.append(a, .{ .game = game, .platform = selected_platform }) catch return c.MHD_NO;
+            const file_kind = media.fileKind(a, game.name) catch return c.MHD_NO;
+            const is_companion = companion_pack or !eql(u8, file_kind, "base");
+            if (is_companion and updates_target == null) return fail(a, conn, 400, "Configure UPDATES_DIR para importar updates/DLC.");
+            const spec = JobSpec{ .hash = batch.pack, .game = game, .platform = selected_platform, .destination = if (is_companion) "updates" else destination.id };
+            _ = addSpec(a, &specs, &seen, spec.hash, spec.game, spec.platform, spec.destination) catch return c.MHD_NO;
+            if (!is_companion) bases.append(a, spec) catch return c.MHD_NO;
         }
-        putJobs(batch.pack, planned.items, destination.id) catch return fail(a, conn, 500, "Não consegui registrar as tarefas.");
-        return sendJson(a, conn, 202, .{ .ok = true, .count = planned.items.len });
+        var companions: usize = 0;
+        if (!companion_pack and updates_target != null and bases.items.len > 0) {
+            var catalog = std.StringHashMap([]Game).init(a);
+            for (bases.items) |base| {
+                for (all) |candidate| {
+                    const candidate_kind = media.fileKind(a, candidate.name) catch continue;
+                    if (eql(u8, candidate_kind, "base")) continue;
+                    if (!(media.companionOf(a, base.game.name, candidate.name) catch false)) continue;
+                    if (!supported(candidate, base.platform)) continue;
+                    if (addSpec(a, &specs, &seen, batch.pack, candidate, base.platform, "updates") catch false) companions += 1;
+                }
+                const packs = packsAt(a) catch return c.MHD_NO;
+                for (packs) |other| {
+                    if (!eql(u8, other.role, "companions") or eql(u8, other.hash, batch.pack) or other.pending) continue;
+                    const other_platform = if (other.platform.len > 0) other.platform else base.platform;
+                    if (!eql(u8, other_platform, base.platform)) continue;
+                    const entries = catalog.get(other.hash) orelse blk: {
+                        const list = files(a, other.hash) catch continue;
+                        catalog.put(other.hash, list) catch return c.MHD_NO;
+                        break :blk list;
+                    };
+                    for (entries) |candidate| {
+                        const candidate_kind = media.fileKind(a, candidate.name) catch continue;
+                        if (eql(u8, candidate_kind, "base")) continue;
+                        if (!(media.companionOf(a, base.game.name, candidate.name) catch false)) continue;
+                        if (!supported(candidate, other_platform)) continue;
+                        if (addSpec(a, &specs, &seen, other.hash, candidate, other_platform, "updates") catch false) companions += 1;
+                    }
+                }
+            }
+        }
+        putJobs(specs.items) catch return fail(a, conn, 500, "Não consegui registrar as tarefas.");
+        return sendJson(a, conn, 202, .{ .ok = true, .count = batch.items.len, .companions = companions });
     }
     return fail(a, conn, 404, "Página não encontrada.");
 }
@@ -1224,6 +1305,15 @@ pub fn main() !void {
         if (item.id.len == 0 or !safeRelative(item.id) or std.mem.indexOfScalar(u8, item.id, '/') != null or eql(u8, root, "/")) return error.InvalidConfiguration;
         for (targets.items) |target| if (eql(u8, target.id, item.id) or eql(u8, target.root, root) or nested(target.root, root) or nested(root, target.root)) return error.InvalidConfiguration;
         try targets.append(a, .{ .id = item.id, .label = item.label, .root = root, .display = if (item.display.len > 0) item.display else root });
+    }
+    const updates_env = env("UPDATES_DIR", "");
+    if (updates_env.len > 0) {
+        const updates_path = try a.dupeSentinel(u8, updates_env, 0);
+        _ = c.mkdir(updates_path.ptr, 0o755);
+        const updates_root = try real(a, updates_path);
+        if (eql(u8, updates_root, "/")) return error.InvalidConfiguration;
+        for (targets.items) |target| if (eql(u8, target.id, "updates") or eql(u8, target.root, updates_root) or nested(target.root, updates_root) or nested(updates_root, target.root)) return error.InvalidConfiguration;
+        try targets.append(a, .{ .id = "updates", .label = "Updates/DLC", .root = updates_root, .display = updates_root, .flat = true, .hidden = true });
     }
     const link_mode = env("RELAY_LINK_MODE", "hardlink");
     if (!std.ascii.eqlIgnoreCase(link_mode, "hardlink") and !std.ascii.eqlIgnoreCase(link_mode, "copy")) return error.InvalidConfiguration;

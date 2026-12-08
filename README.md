@@ -20,6 +20,8 @@ A self-hosted **qBittorrent → Batocera** companion written in **Zig**.
 
 Directly playable files (cartridge ZIPs, ISO, CHD, RVZ and similar) are hardlinked into the destination by default, so they keep a single copy on disk and survive removal from qBittorrent. Disc archives that need extraction still produce new files. Set `RELAY_LINK_MODE=copy` when downloads and ROMs are on different filesystems or mounts; the app falls back to a copy when linking fails.
 
+Update and DLC packs are modeled as companions, not games. Mark a pack with **Marcar como updates/DLC**; it is hidden from the normal pack selector unless **Mostrar packs de updates/DLC** is checked. When a base game is imported, RetroRelay matches update/DLC files by normalized title and region, in the same pack and in companion packs of the same platform, and downloads only those files. Companions go to `UPDATES_DIR/<platform>` (flat) and are never placed in the console roms folder. Emulator installation remains manual. Matching uses filename tags such as `[UPD]`, `[Update]`, `[DLC]`, `(Update)` and `(DLC)`; import the companion pack directly when the names do not match.
+
 The **qBittorrent** button in the header shows the configured URL, downloads root, connection status and qBittorrent/Web API versions, and runs a connection test. Credentials stay in the environment or Kubernetes Secret; the app never returns the API key and stores no connection settings of its own.
 
 New magnets fetch metadata before stopping, and new packs stay stopped while RetroRelay deselects their files. Existing packs retain their selections. Links are limited to explicit HTTPS hosts and the downloader does not follow redirects. Use an uploaded `.torrent` for other sources. The original stays in qBittorrent for seeding. A stopped pack with other incomplete files selected requires a selection review in qBittorrent before RetroRelay will start it. A conflicting destination is reported for manual resolution, and archive paths and PS1 CUE references are validated before publishing.
@@ -64,6 +66,7 @@ Set these values in your environment or in an untracked `.env` for Docker:
 | `DOWNLOADS_DIR` | Mount corresponding to that path prefix, default `/downloads` in Docker |
 | `BATOCERA_ROMS_DIR` | Batocera ROM tree, default `/roms` in Docker |
 | `RELAY_DB` | SQLite file, default `/data/retrorelay.db` in Docker |
+| `UPDATES_DIR` | Optional root for update/DLC companion packs; files are published flat under `<root>/<platform>` and never inside `roms/<platform>` |
 | `RELAY_LINK_MODE` | `hardlink` (default) links directly playable files instead of copying them; `copy` duplicates. Hardlinks need downloads and ROMs on the same filesystem/mount |
 | `BIND_ADDRESS`, `PORT` | Listen address and port, default native `127.0.0.1:8686` |
 

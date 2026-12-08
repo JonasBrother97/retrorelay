@@ -214,6 +214,154 @@ pub fn torrentHash(a: std.mem.Allocator, data: []const u8) ![]const u8 {
     return a.dupe(u8, &std.fmt.bytesToHex(hash, .lower));
 }
 
+pub const regions = [_][]const u8{
+    "USA",          "Europe",         "Japan",       "World",   "Asia",    "Australia",
+    "Brazil",       "Canada",         "Korea",       "China",   "Taiwan",  "Hong Kong",
+    "UK",           "United Kingdom", "France",      "Germany", "Spain",   "Italy",
+    "Netherlands",  "Sweden",         "Denmark",     "Norway",  "Finland", "Poland",
+    "Russia",       "Portugal",       "Greece",      "Ireland", "Mexico",  "Argentina",
+    "South Africa", "India",          "New Zealand",
+};
+
+pub fn hasRegion(name: []const u8, region: []const u8) bool {
+    if (region.len == 0) return true;
+    var from: usize = 0;
+    while (std.mem.indexOfScalarPos(u8, name, from, '(')) |open| {
+        const close = std.mem.indexOfScalarPos(u8, name, open + 1, ')') orelse return false;
+        var parts = std.mem.splitScalar(u8, name[open + 1 .. close], ',');
+        while (parts.next()) |part| if (std.ascii.eqlIgnoreCase(std.mem.trim(u8, part, " \t"), region)) return true;
+        from = close + 1;
+    }
+    return false;
+}
+
+fn appendRegion(a: std.mem.Allocator, out: *std.ArrayList([]const u8), region: []const u8) !void {
+    for (out.items) |prior| if (std.mem.eql(u8, prior, region)) return;
+    try out.append(a, region);
+}
+
+pub fn regionsOf(a: std.mem.Allocator, name: []const u8) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    var from: usize = 0;
+    while (std.mem.indexOfScalarPos(u8, name, from, '(')) |open| {
+        const close = std.mem.indexOfScalarPos(u8, name, open + 1, ')') orelse break;
+        var parts = std.mem.splitScalar(u8, name[open + 1 .. close], ',');
+        while (parts.next()) |part| {
+            const trimmed = std.mem.trim(u8, part, " \t");
+            for (regions) |region| if (std.ascii.eqlIgnoreCase(trimmed, region)) {
+                try appendRegion(a, &out, region);
+                break;
+            };
+        }
+        from = close + 1;
+    }
+    return out.items;
+}
+
+pub fn sameRegion(a: std.mem.Allocator, base: []const u8, companion: []const u8) !bool {
+    const base_regions = try regionsOf(a, base);
+    const comp_regions = try regionsOf(a, companion);
+    if (base_regions.len == 0 or comp_regions.len == 0) return true;
+    for (base_regions) |left| for (comp_regions) |right| if (std.mem.eql(u8, left, right)) return true;
+    return false;
+}
+
+pub fn fileKind(a: std.mem.Allocator, name: []const u8) ![]const u8 {
+    const lower = try std.ascii.allocLowerString(a, std.fs.path.basename(name));
+    if (std.mem.indexOf(u8, lower, "[upd]") != null or std.mem.indexOf(u8, lower, "[update]") != null or
+        std.mem.indexOf(u8, lower, "(update)") != null or std.mem.indexOf(u8, lower, "-update-") != null) return "update";
+    if (std.mem.indexOf(u8, lower, "[dlc]") != null or std.mem.indexOf(u8, lower, "(dlc)") != null or
+        std.mem.indexOf(u8, lower, "-dlc-") != null or std.mem.indexOf(u8, lower, "[addon]") != null or
+        std.mem.indexOf(u8, lower, "(addon)") != null or std.mem.indexOf(u8, lower, "(add-on)") != null) return "dlc";
+    return "base";
+}
+
+fn isLanguage(text: []const u8) bool {
+    if (text.len != 2) return false;
+    const codes = [_][]const u8{
+        "en", "fr", "de", "es", "it", "ja", "ko", "zh", "pt", "nl", "sv", "da", "no", "fi",
+        "pl", "ru", "el", "ga", "ca", "eu", "tr", "ar", "he", "hi", "th", "vi", "id", "ms",
+        "cs", "hu", "ro", "sk", "uk", "bg", "hr", "sr", "sl", "lt", "lv", "et",
+    };
+    for (codes) |code| if (std.ascii.eqlIgnoreCase(text, code)) return true;
+    return false;
+}
+
+fn isMetaTag(tag: []const u8) bool {
+    const trimmed = std.mem.trim(u8, tag, " \t");
+    for (regions) |region| if (std.ascii.eqlIgnoreCase(trimmed, region)) return true;
+    for ([_][]const u8{ "upd", "update", "dlc", "addon", "add-on", "beta", "demo", "proto", "sample", "unl", "aftermarket", "pirate", "rev", "disc", "disk", "side" }) |word| {
+        if (std.ascii.eqlIgnoreCase(trimmed, word)) return true;
+    }
+    var parts = std.mem.splitScalar(u8, trimmed, ',');
+    var count: usize = 0;
+    var all_meta = true;
+    while (parts.next()) |part| {
+        const piece = std.mem.trim(u8, part, " \t");
+        count += 1;
+        if (piece.len == 0) continue;
+        const meta = isLanguage(piece) or
+            blk: {
+                for (regions) |region| if (std.ascii.eqlIgnoreCase(piece, region)) break :blk true;
+                break :blk false;
+            } or
+            blk: {
+                if (piece[0] == 'v' and piece.len > 1) {
+                    for (piece[1..]) |ch| if (!std.ascii.isDigit(ch) and ch != '.') break :blk false;
+                    break :blk true;
+                }
+                if (std.mem.startsWith(u8, piece, "rev ")) break :blk true;
+                if (std.mem.startsWith(u8, piece, "disc ")) break :blk true;
+                if (std.mem.startsWith(u8, piece, "disk ")) break :blk true;
+                break :blk false;
+            };
+        if (!meta) all_meta = false;
+    }
+    return count > 0 and all_meta;
+}
+
+pub fn baseTitle(a: std.mem.Allocator, name: []const u8) ![]const u8 {
+    const lower = try std.ascii.allocLowerString(a, std.fs.path.basename(name));
+    const stem = std.fs.path.stem(lower);
+    var out: std.ArrayList(u8) = .empty;
+    var last_space = true;
+    var i: usize = 0;
+    while (i < stem.len) {
+        const ch = stem[i];
+        if (ch == '[') {
+            if (std.mem.indexOfScalarPos(u8, stem, i + 1, ']')) |close| {
+                i = close + 1;
+                continue;
+            }
+        }
+        if (ch == '(') {
+            if (std.mem.indexOfScalarPos(u8, stem, i + 1, ')')) |close| {
+                if (isMetaTag(stem[i + 1 .. close])) {
+                    i = close + 1;
+                    continue;
+                }
+            }
+        }
+        if (std.ascii.isAlphanumeric(ch)) {
+            try out.append(a, ch);
+            last_space = false;
+        } else if (!last_space) {
+            try out.append(a, ' ');
+            last_space = true;
+        }
+        i += 1;
+    }
+    return std.mem.trim(u8, out.items, " ");
+}
+
+pub fn companionOf(a: std.mem.Allocator, base: []const u8, companion: []const u8) !bool {
+    if (eql(u8, base, companion)) return false;
+    const base_title = try baseTitle(a, base);
+    const comp_title = try baseTitle(a, companion);
+    if (base_title.len == 0 or !std.mem.eql(u8, base_title, comp_title)) return false;
+    return sameRegion(a, base, companion);
+}
+
 test "Console detection prefers the most specific folder" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -257,4 +405,43 @@ test "Console detection prefers the most specific folder" {
     try std.testing.expectEqualStrings("videopacplus", try detect(a, "No-Intro/Philips - Videopac+/Example.zip", ""));
     try std.testing.expectEqualStrings("odyssey2", try detect(a, "No-Intro/Magnavox - Odyssey 2/Example.zip", ""));
     try std.testing.expectEqualStrings("pico", try detect(a, "No-Intro/Sega - Pico/Example.zip", ""));
+}
+
+test "Update and DLC tags are detected" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqualStrings("update", try fileKind(a, "Game (USA) [UPD].nsp"));
+    try std.testing.expectEqualStrings("update", try fileKind(a, "Game (USA) (Update).nsp"));
+    try std.testing.expectEqualStrings("dlc", try fileKind(a, "Game (USA) [DLC].nsp"));
+    try std.testing.expectEqualStrings("dlc", try fileKind(a, "Game (USA) (Add-on).nsp"));
+    try std.testing.expectEqualStrings("base", try fileKind(a, "Game (USA).nsp"));
+}
+
+test "Base titles drop metadata tags but keep subtitles" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqualStrings("game", try baseTitle(a, "Game (USA) (En,Fr,De) (Rev 1) [b].nsp"));
+    try std.testing.expectEqualStrings("game", try baseTitle(a, "Game (USA) [UPD].nsp"));
+    try std.testing.expectEqualStrings("game subtitle", try baseTitle(a, "Game (USA) (Subtitle).nsp"));
+}
+
+test "Companions need the same title and compatible region" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expect(try companionOf(a, "Game (USA).nsp", "Game (USA) [UPD].nsp"));
+    try std.testing.expect(try companionOf(a, "Game (USA) (En,Fr).nsp", "Game (USA) [DLC].nsp"));
+    try std.testing.expect(!try companionOf(a, "Game (USA).nsp", "Game (Europe) [DLC].nsp"));
+    try std.testing.expect(!try companionOf(a, "Game (USA).nsp", "Other (USA) [DLC].nsp"));
+    try std.testing.expect(try companionOf(a, "Game.nsp", "Game (USA) [UPD].nsp"));
+}
+
+test "PlayStation Portable names are base games" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqualStrings("base", try fileKind(a, "Minerva_Myrient/Redump/Sony - PlayStation Portable/Example (Europe).zip"));
+    try std.testing.expectEqualStrings("base", try fileKind(a, "Minerva_Myrient/Redump/Sony - PlayStation Portable/Example II (USA).zip"));
 }

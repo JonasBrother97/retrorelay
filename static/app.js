@@ -6,7 +6,7 @@ const ignored = new Set();
 const synced = new Set();
 let offset = 0, nextOffset = null, searchId = 0, metadataTimer, nameTimer;
 let search = {pack:'', term:'', status:'', region:''};
-let options, loadedGames = [], savePath = '', activeJobs = new Map();
+let options, loadedGames = [], savePath = '', activeJobs = new Map(), packRoles = new Map();
 const bytes = value => new Intl.NumberFormat('pt-BR', {maximumFractionDigits:2})
   .format(value / (value < 1024 ** 3 ? 1024 ** 2 : 1024 ** 3)) + (value < 1024 ** 3 ? ' MiB' : ' GiB');
 const percent = value => new Intl.NumberFormat('pt-BR', {style:'percent', maximumFractionDigits:1}).format(value);
@@ -47,11 +47,15 @@ function updateSelection() {
   const items = selectedHere();
   $('count').textContent = items.length ? `${items.length} selecionado(s) · ${bytes(items.reduce((sum,x) => sum + x.size,0))}` : 'Selecione os jogos que quer preparar.';
   $('send').disabled = !items.length || items.some(x => !x.platform);
+  const role = packRoles.get(search.pack);
   const dest = options?.destinations.find(d => d.id === $('destination').value);
+  const updates = options?.destinations.find(d => d.id === 'updates');
   const consoles = [...new Set(items.map(x => x.platform).filter(Boolean))];
   $('paths').textContent = [
     savePath && 'Downloads no qBittorrent: ' + savePath,
-    dest && 'Jogos prontos: ' + (consoles.length ? consoles.map(p => dest.display + '/' + p).join(' · ') : dest.display),
+    role === 'companions'
+      ? 'Updates/DLC: ' + (updates?.display || 'destino de updates')
+      : dest && 'Jogos prontos: ' + (consoles.length ? consoles.map(p => dest.display + '/' + p).join(' · ') : dest.display),
   ].filter(Boolean).join('\n');
 }
 
@@ -87,7 +91,7 @@ function renderGames(items, active) {
     }
     const caption = () => {
       detail.textContent = [bytes(game.size), game.progress > 0 ? percent(game.progress) : '',
-        ...metadata(game.name), game.priority > 0 ? 'Marcado no qBittorrent' : '', activeState ? 'Importação: ' + (stateNames[activeState] || activeState) : '', actionFor(game,platformValue())].filter(Boolean).join(' · ');
+        ...metadata(game.name), game.kind === 'update' ? 'Update' : game.kind === 'dlc' ? 'DLC' : '', game.priority > 0 ? 'Marcado no qBittorrent' : '', activeState ? 'Importação: ' + (stateNames[activeState] || activeState) : '', actionFor(game,platformValue())].filter(Boolean).join(' · ');
     };
     const change = () => {
       if (box.checked) {
@@ -128,6 +132,7 @@ async function list(page = 0, forceSync = false) {
   const id = ++searchId;
   const active = {...search};
   if (!active.pack) return;
+  updateRoleButton();
   $('prev').disabled = $('next').disabled = true;
   $('status').textContent = 'Consultando o qBittorrent…';
   $('all-games').setAttribute('aria-pressed',String(active.status === ''));
@@ -211,16 +216,27 @@ async function refreshJobs() {
     $('queue-status').textContent = error.message;
   }
 }
+function updateRoleButton() {
+  const role = packRoles.get($('pack').value);
+  $('toggle-role').textContent = role === 'companions' ? 'Marcar como jogos' : 'Marcar como updates/DLC';
+  $('destination').disabled = role === 'companions';
+  updateSelection();
+}
 async function loadPacks(prefer) {
   const packs = await api('/api/packs');
+  packRoles = new Map(packs.map(p => [p.hash, p.role || 'games']));
+  const show = $('show-companions').checked;
   const active = prefer || $('pack').value;
   $('pack').replaceChildren();
   let waiting = false;
   for (const pack of packs) {
+    if (pack.role === 'companions' && !show) continue;
     if (!pack.name) waiting = true;
-    $('pack').add(new Option(pack.name || 'Preparando nome…',pack.hash));
+    const suffix = pack.role === 'companions' ? ' · updates/DLC' : '';
+    $('pack').add(new Option((pack.name || 'Preparando nome…') + suffix,pack.hash));
   }
-  if (packs.some(p => p.hash === active)) $('pack').value = active;
+  if (packs.some(p => p.hash === active && (p.role !== 'companions' || show))) $('pack').value = active;
+  updateRoleButton();
   clearTimeout(nameTimer);
   if (waiting) nameTimer = setTimeout(() => loadPacks($('pack').value).catch(() => {}), 5000);
 }
@@ -289,7 +305,22 @@ $('search-form').addEventListener('submit',event => {
 $('pack').addEventListener('change',() => {
   $('region').replaceChildren(new Option('Todas',''));
   search={...search,pack:$('pack').value,term:$('query').value.trim(),region:''};
+  updateRoleButton();
   list();
+});
+$('show-companions').addEventListener('change',async () => {
+  try { await loadPacks($('pack').value); if ($('pack').value) await list(); } catch (error) { $('status').textContent=error.message; }
+});
+$('toggle-role').addEventListener('click',async () => {
+  const hash=$('pack').value;
+  if (!hash) return;
+  const role = packRoles.get(hash) === 'companions' ? 'games' : 'companions';
+  try {
+    await api('/api/packs/role',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':'application/json'},body:JSON.stringify({hash,role})});
+    await loadPacks(hash);
+    if ($('pack').value) await list();
+    $('status').textContent = role === 'companions' ? 'Pack marcado como updates/DLC.' : 'Pack marcado como jogos.';
+  } catch (error) { $('status').textContent=error.message; }
 });
 $('rename-pack').addEventListener('click',() => {
   const hash=$('pack').value;
@@ -383,14 +414,14 @@ $('send').addEventListener('click',async () => {
   const items=selectedHere();
   const pack=search.pack;
   try {
-    await api('/api/jobs',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':'application/json'},
+    const result=await api('/api/jobs',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':'application/json'},
       body:JSON.stringify({pack,destination,items:items.map(item => ({file:item.index,platform:item.platform}))})});
     for (const item of items) {
       const key=keyOf(item.pack,item.index);
       selected.delete(key);
       ignored.add(key);
     }
-    $('status').textContent=`${items.length} jogo(s) enviado(s) à fila.`;
+    $('status').textContent=`${items.length} jogo(s) enviado(s) à fila` + (result.companions ? ` · ${result.companions} update/DLC` : '') + '.';
   } catch(error) {
     $('status').textContent=error.message;
   }
@@ -400,7 +431,7 @@ $('send').addEventListener('click',async () => {
 (async () => {
   try {
     options=await api('/api/options');
-    for(const dest of options.destinations) $('destination').add(new Option(dest.label,dest.id));
+    for(const dest of options.destinations) if (!dest.hidden) $('destination').add(new Option(dest.label,dest.id));
     await loadPacks('');
     search.pack=$('pack').value;
     if (search.pack) await list();

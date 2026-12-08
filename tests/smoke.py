@@ -34,6 +34,7 @@ def main():
     xbox360 = "6" * 40
     saturn = "7" * 40
     slow = "8" * 40
+    companion = "c" * 40
     vita_game = "No-Intro/Sony - PlayStation Vita (PSN) (Content)/Example (Europe).zip"
     files = {
         ps1: [dict(index=1, name="pack/Example (USA).zip", progress=0, priority=0, size=0),
@@ -49,6 +50,9 @@ def main():
         xbox360: [dict(index=10, name="Minerva_Myrient/Redump/Microsoft - Xbox 360/Example (USA).zip", progress=0, priority=0, size=14)],
         saturn: [dict(index=11, name="Redump/Sega - Saturn/Example (USA).zip", progress=0, priority=0, size=0)],
         slow: [dict(index=12, name="Slow/Example.zip", progress=0.5, priority=1, size=100)],
+        companion: [dict(index=20, name="pack/Example (USA) [UPD].zip", progress=0, priority=0, size=0),
+                    dict(index=21, name="pack/Example (USA) [DLC].zip", progress=0, priority=0, size=0),
+                    dict(index=22, name="pack/Other (USA) [UPD].zip", progress=0, priority=0, size=0)],
     }
     torrents = {
         ps1: dict(hash=ps1, name="Sony PlayStation", state="stoppedDL", save_path="/downloads/torrents/ps1"),
@@ -59,6 +63,7 @@ def main():
     torrents[xbox360] = dict(hash=xbox360, name="Minerva_Myrient", state="stoppedDL", save_path="/downloads/torrents/xbox360")
     torrents[saturn] = dict(hash=saturn, name="Minerva_Myrient", state="stoppedDL", save_path="/downloads/torrents/saturn")
     torrents[slow] = dict(hash=slow, name="Slow", state="uploading", save_path="/downloads/torrents/slow")
+    torrents[companion] = dict(hash=companion, name="Minerva_Myrient", state="stoppedDL", save_path="/downloads/torrents/companion")
     mutations = []
 
     class Qbit(BaseHTTPRequestHandler):
@@ -107,7 +112,7 @@ def main():
                 assert action["deleteFiles"] in (["false"], ["true"])
                 torrents.pop(action["hashes"][0], None)
             elif endpoint == "start":
-                assert action["hashes"] in ([ps1], [gba], [psp], [saturn])
+                assert action["hashes"] in ([ps1], [gba], [psp], [saturn], [companion])
                 for row in files[action["hashes"][0]]:
                     if row["priority"]:
                         row["progress"] = 1
@@ -152,20 +157,28 @@ def main():
             z.writestr("Disc.cue", 'FILE "Disc.bin" BINARY\n TRACK 01 MODE1/2352\n')
             z.writestr("Disc.bin", b"saturn-fixture")
         files[saturn][0]["size"] = saturn_zip.stat().st_size
+        comp_path = root / "downloads/companion/pack"
+        comp_path.mkdir(parents=True)
+        for row, data in [(files[companion][0], b"update"), (files[companion][1], b"dlc"), (files[companion][2], b"other")]:
+            target = comp_path / row["name"].split("/")[-1]
+            target.write_bytes(data)
+            row["size"] = target.stat().st_size
         db = root / "relay.db"
         with sqlite3.connect(db) as conn:
             conn.execute("CREATE TABLE jobs(hash TEXT NOT NULL,idx INTEGER NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL,progress REAL NOT NULL,detail TEXT NOT NULL,UNIQUE(hash,idx))")
             conn.execute("INSERT INTO jobs VALUES(?,9,'Previous','ready',1,'ps2/Previous')", (ps2,))
-            conn.execute("CREATE TABLE packs(hash TEXT PRIMARY KEY,platform TEXT NOT NULL,name TEXT NOT NULL,pending INTEGER NOT NULL)")
-            conn.execute("INSERT INTO packs VALUES(?,?,'Minerva_Myrient',0)", (psp, ""))
-            conn.execute("INSERT INTO packs VALUES(?,?,'',0)", (xbox360, ""))
-            conn.execute("INSERT INTO packs VALUES(?,?,'',0)", (saturn, ""))
-            conn.execute("INSERT INTO packs VALUES(?,?,'Slow',0)", (slow, "snes"))
+            conn.execute("CREATE TABLE packs(hash TEXT PRIMARY KEY,platform TEXT NOT NULL,name TEXT NOT NULL,pending INTEGER NOT NULL,role TEXT NOT NULL DEFAULT 'games')")
+            conn.execute("INSERT INTO packs(hash,platform,name,pending) VALUES(?,?,'Minerva_Myrient',0)", (psp, ""))
+            conn.execute("INSERT INTO packs(hash,platform,name,pending) VALUES(?,?,'',0)", (xbox360, ""))
+            conn.execute("INSERT INTO packs(hash,platform,name,pending) VALUES(?,?,'',0)", (saturn, ""))
+            conn.execute("INSERT INTO packs(hash,platform,name,pending) VALUES(?,?,'Slow',0)", (slow, "snes"))
+            conn.execute("INSERT INTO packs(hash,platform,name,pending,role) VALUES(?,?,'PS1 Updates',0,'companions')", (companion, "psx"))
         port = available_port()
         env = dict(os.environ, QBIT_URL=f"http://127.0.0.1:{client.server_port}", QBIT_API_KEY="fixture",
             RELAY_DB=str(db), PORT=str(port), DOWNLOADS_DIR=str(root / "downloads"), BATOCERA_ROMS_DIR=str(root / "roms"),
             RELAY_PACKS=json.dumps([dict(hash=ps1, platform="psx"), dict(hash=ps2, platform="ps2")]),
-            RELAY_DESTINATIONS=json.dumps([dict(id="folder", label="Generic", root=str(root / "generic"))]))
+            RELAY_DESTINATIONS=json.dumps([dict(id="folder", label="Generic", root=str(root / "generic"))]),
+            UPDATES_DIR=str(root / "updates"))
         proc = subprocess.Popen(["./retrorelay"], env=env)
 
         def req(path, data=None, content="text/plain", guard=True):
@@ -259,7 +272,8 @@ def main():
             assert {g["index"] for g in filtered["items"]} == {2}
             assert {g["index"] for g in filtered["downloaded"]} == {2}
             assert [j["idx"] for j in req("/api/jobs")] == [9]
-            assert enqueue(ps1, 1)["ok"]
+            result = enqueue(ps1, 1)
+            assert result["ok"] and result["companions"] == 2
             batch = dict(pack=ps2, destination="batocera", items=[dict(file=4), dict(file=5)])
             assert req("/api/jobs",json.dumps(batch).encode(),"application/json")["count"] == 2
             assert enqueue(gba, 0, "folder")["ok"]
@@ -273,7 +287,7 @@ def main():
 
             def completed():
                 rows = {j["idx"]:j["state"] for j in req("/api/jobs")}
-                return rows == {9:"ready",1:"ready",4:"ready",5:"error",0:"ready",8:"ready",6:"ready",11:"ready"}
+                return rows == {9:"ready",1:"ready",4:"ready",5:"error",0:"ready",8:"ready",6:"ready",11:"ready",20:"ready",21:"ready"}
 
             wait_for(completed)
             assert (root / "roms/psx/Example (USA)/track.bin").read_bytes() == b"disc-fixture"
@@ -285,6 +299,9 @@ def main():
             assert vita_out.read_bytes() == vita_path.read_bytes()
             assert os.stat(vita_out).st_ino == os.stat(vita_path).st_ino
             assert (root / "roms/psp/Example (Europe)/Example (Europe).iso").read_bytes() == b"psp-fixture"
+            assert (root / "updates/psx/Example (USA) [UPD].zip").read_bytes() == b"update"
+            assert (root / "updates/psx/Example (USA) [DLC].zip").read_bytes() == b"dlc"
+            assert not (root / "updates/psx/Other (USA) [UPD].zip").exists()
             assert (root / "roms/saturn/Example (USA)/Disc.cue").is_file()
             assert (root / "roms/saturn/Example (USA)/Disc.bin").read_bytes() == b"saturn-fixture"
             assert enqueue(slow, 12)["ok"]
