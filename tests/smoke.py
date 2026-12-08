@@ -30,6 +30,7 @@ def main():
     ps2 = "2" * 40
     metadata = "3" * 40
     vita = "4" * 40
+    psp = "5" * 40
     vita_game = "No-Intro/Sony - PlayStation Vita (PSN) (Content)/Example (Europe).zip"
     files = {
         ps1: [dict(index=1, name="pack/Example (USA).zip", progress=0, priority=0, size=0),
@@ -40,12 +41,14 @@ def main():
         gba: [dict(index=0, name="Example GBA.zip", progress=0, priority=1, size=0)],
         metadata: [],
         vita: [dict(index=8,name=vita_game,progress=1,priority=1,size=0)],
+        psp: [dict(index=6, name="Minerva_Myrient/Redump/Sony - PlayStation Portable/Example (Europe).zip", progress=0, priority=0, size=12)],
     }
     torrents = {
         ps1: dict(hash=ps1, name="Sony PlayStation", state="stoppedDL", save_path="/downloads/torrents/ps1"),
         ps2: dict(hash=ps2, name="Sony PlayStation 2", state="uploading", save_path="/downloads/torrents/ps2"),
     }
     torrents[vita] = dict(hash=vita, name="Minerva_Myrient", state="uploading", save_path="/downloads/torrents/vita")
+    torrents[psp] = dict(hash=psp, name="Minerva_Myrient", state="stoppedDL", save_path="/downloads/torrents/psp")
     mutations = []
 
     class Qbit(BaseHTTPRequestHandler):
@@ -119,6 +122,8 @@ def main():
         with sqlite3.connect(db) as conn:
             conn.execute("CREATE TABLE jobs(hash TEXT NOT NULL,idx INTEGER NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL,progress REAL NOT NULL,detail TEXT NOT NULL,UNIQUE(hash,idx))")
             conn.execute("INSERT INTO jobs VALUES(?,9,'Previous','ready',1,'ps2/Previous')", (ps2,))
+            conn.execute("CREATE TABLE packs(hash TEXT PRIMARY KEY,platform TEXT NOT NULL,name TEXT NOT NULL,pending INTEGER NOT NULL)")
+            conn.execute("INSERT INTO packs VALUES(?,?,'Minerva_Myrient',0)", (psp, ""))
         port = available_port()
         env = dict(os.environ, QBIT_URL=f"http://127.0.0.1:{client.server_port}", QBIT_API_KEY="fixture",
             RELAY_DB=str(db), PORT=str(port), DOWNLOADS_DIR=str(root / "downloads"), BATOCERA_ROMS_DIR=str(root / "roms"),
@@ -148,6 +153,10 @@ def main():
 
         try:
             wait_for(lambda: req("/health")["ok"])
+            wait_for(lambda: next(p for p in req("/api/packs") if p["hash"] == psp)["name"] == "Sony - PlayStation Portable")
+            psp_results = req("/api/files?" + urlencode(dict(pack=psp)))
+            assert psp_results["pack_name"] == "Sony - PlayStation Portable"
+            assert psp_results["items"][0]["platform"] == ""
             try:
                 req("/api/packs", b"https://127.0.0.1/example.torrent")
             except HTTPError as exc:

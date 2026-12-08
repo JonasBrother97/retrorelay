@@ -196,14 +196,14 @@ fn addTorrent(a: A, raw: []const u8, upload: bool) !Pack {
     const magnet = std.mem.startsWith(u8, link, "magnet:");
     const bytes = if (upload) raw else if (magnet) null else try fetchTorrent(a, link);
     const hash = if (bytes) |data| try media.torrentHash(a, data) else try media.magnetHash(a, link);
-    if (try packFor(a, hash)) |pack| return pack;
+    if (try packFor(a, hash)) |pack| return refine(a, pack);
     const torrents = try jsonParse([]Torrent, a, try qbit(a, "info", null));
     for (torrents) |t| {
         if (!eql(u8, t.hash, hash)) continue;
         if (!eql(u8, t.save_path, cfg.remote) and !nested(cfg.remote, t.save_path)) return error.InvalidSavePath;
         const entry: Pack = .{ .hash = hash, .platform = "", .name = t.name, .pending = try owned(a, t) };
         try savePack(entry);
-        return entry;
+        return refine(a, entry);
     }
     const save = try std.fmt.allocPrint(a, "{s}/retrorelay/{s}", .{ cfg.remote, hash[0..12] });
     const form = if (magnet)
@@ -214,27 +214,61 @@ fn addTorrent(a: A, raw: []const u8, upload: bool) !Pack {
     if (std.ascii.startsWithIgnoreCase(result, "fails")) return error.InvalidTorrent;
     const entry: Pack = .{ .hash = hash, .name = "Novo torrent", .platform = "", .pending = true };
     try savePack(entry);
-    return entry;
+    return refine(a, entry);
 }
 
 fn stopped(t: Torrent) bool {
     return std.mem.startsWith(u8, t.state, "stopped") or std.mem.startsWith(u8, t.state, "paused");
 }
 
+fn configured(hash: []const u8) bool {
+    for (cfg.packs) |pack| if (eql(u8, pack.hash, hash)) return true;
+    return false;
+}
+
+fn commonFolder(entries: []const Game) ?[]const u8 {
+    if (entries.len == 0) return null;
+    var folder = std.fs.path.dirname(entries[0].name) orelse return null;
+    for (entries[1..]) |game| {
+        const other = std.fs.path.dirname(game.name) orelse return null;
+        const end = @min(folder.len, other.len);
+        var at: usize = 0;
+        while (at < end and folder[at] == other[at]) at += 1;
+        while (at > 0 and folder[at - 1] != '/') at -= 1;
+        folder = folder[0..at];
+    }
+    const trimmed = std.mem.trimEnd(u8, folder, "/");
+    return if (trimmed.len == 0) null else trimmed;
+}
+
 fn identifyPack(a: A, pack: Pack, entries: []const Game) !Pack {
-    if (pack.platform.len > 0 or entries.len == 0) return pack;
-    const folder = std.fs.path.dirname(entries[0].name) orelse return pack;
-    const platform = try media.detect(a, entries[0].name, "");
-    if (platform.len == 0) return pack;
-    for (entries) |game| if (!nested(folder, game.name)) return pack;
+    // Myrient torrents are named after the site, so the console only appears in
+    // the file tree. Use the deepest folder shared by every file as the label.
+    const folder = commonFolder(entries) orelse return pack;
     var identified = pack;
-    identified.platform = platform;
-    identified.name = std.fs.path.basename(folder);
+    if (identified.platform.len == 0) identified.platform = try media.detect(a, entries[0].name, "");
+    const name = std.fs.path.basename(folder);
+    if (name.len > 0 and !configured(pack.hash)) identified.name = name;
     return identified;
 }
 
 fn needsVitaInstall(platform: []const u8, name: []const u8) bool {
     return eql(u8, platform, "psvita") and eqExt(name, ".zip");
+}
+
+fn refine(a: A, pack: Pack) !Pack {
+    const entries = files(a, pack.hash) catch return pack;
+    const identified = identifyPack(a, pack, entries) catch return pack;
+    if (!eql(u8, identified.name, pack.name) or !eql(u8, identified.platform, pack.platform)) try savePack(identified);
+    return identified;
+}
+
+fn repairPacks(a: A) void {
+    const packs = packsAt(a) catch return;
+    for (packs) |pack| {
+        if (configured(pack.hash)) continue;
+        _ = refine(a, pack) catch {};
+    }
 }
 
 fn stagePack(a: A, pack: Pack, t: Torrent) !void {
@@ -256,8 +290,8 @@ fn stagePack(a: A, pack: Pack, t: Torrent) !void {
     if (ids.items.len != 0) _ = try qbit(a, "filePrio", try std.fmt.allocPrint(a, "hash={s}&id={s}&priority=0", .{ t.hash, ids.items }));
     var ready = pack;
     ready.pending = false;
-    ready.name = t.name;
-    ready.platform = try media.detect(a, "", t.name);
+    if (ready.name.len == 0 or eql(u8, ready.name, "Novo torrent")) ready.name = t.name;
+    if (ready.platform.len == 0) ready.platform = try media.detect(a, "", t.name);
     try savePack(try identifyPack(a, ready, entries));
 }
 
@@ -761,6 +795,7 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         if (term.len > 200 or offset > 100_000) return fail(a, conn, 400, "Busca inválida.");
         const all = files(a, hash) catch return fail(a, conn, 502, "Não consegui listar o pack no qBittorrent.");
         const identified = identifyPack(a, pack, all) catch return c.MHD_NO;
+        if (!eql(u8, identified.name, pack.name) or !eql(u8, identified.platform, pack.platform)) savePack(identified) catch {};
         const needle = std.ascii.allocLowerString(a, term) catch return c.MHD_NO;
         const only_downloaded = eql(u8, parameter(conn, "status"), "downloaded");
         const sync = eql(u8, parameter(conn, "sync"), "1");
@@ -868,6 +903,7 @@ pub fn main() !void {
     if (c.inet_pton(c.AF_INET, bind_address.ptr, &address.sin_addr) != 1) return error.InvalidBindAddress;
     const daemon = c.MHD_start_daemon(c.MHD_USE_INTERNAL_POLLING_THREAD | c.MHD_USE_THREAD_PER_CONNECTION, port, null, null, &handle, null, c.MHD_OPTION_SOCK_ADDR, &address, c.MHD_OPTION_CONNECTION_TIMEOUT, @as(c_uint, 45), c.MHD_OPTION_CONNECTION_LIMIT, @as(c_uint, 12), c.MHD_OPTION_NOTIFY_COMPLETED, &completed, @as(?*anyopaque, null), c.MHD_OPTION_END) orelse return error.ListenFailed;
     defer c.MHD_stop_daemon(daemon);
+    repairPacks(a);
     var thread: c.pthread_t = undefined;
     if (c.pthread_create(&thread, null, &worker, null) != 0) return error.WorkerStart;
     _ = c.pthread_join(thread, null);
