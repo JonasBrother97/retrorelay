@@ -255,6 +255,7 @@ function updateRoleButton() {
   $('rename-pack').disabled = all;
   $('remove-pack').disabled = all;
   $('download-updates').disabled = !all && role === 'companions';
+  $('import-downloaded').disabled = !all && role === 'companions';
   $('pack-console').disabled = all || configured;
   $('pack-path').disabled = all || configured;
   $('apply-path').disabled = all || configured;
@@ -396,6 +397,22 @@ $('reprocess-pack').addEventListener('click',async () => {
     await refreshJobs();
   } catch (error) { $('status').textContent=error.message; }
   finally { $('reprocess-pack').disabled=false; }
+});
+$('import-downloaded').addEventListener('click',async () => {
+  const hash=$('pack').value;
+  if (!hash) return;
+  const all = hash === ALL;
+  if (!confirm(all
+    ? 'Importar todos os jogos baixados ainda não importados de TODOS os packs? A extração pode demorar e ocupar bastante espaço.'
+    : 'Importar todos os jogos baixados ainda não importados deste pack? A extração pode demorar e ocupar bastante espaço.')) return;
+  $('import-downloaded').disabled=true;
+  $('status').textContent = all ? 'Importando baixados de todos os packs…' : 'Importando baixados…';
+  try {
+    const result=await api('/api/packs/import',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':'application/json'},body:JSON.stringify({hash: all ? '' : hash})});
+    $('status').textContent = result.count ? result.count + ' jogo(s) enviado(s) à fila.' : 'Nenhum jogo baixado faltando importar.';
+    await refreshJobs();
+  } catch (error) { $('status').textContent=error.message; }
+  finally { $('import-downloaded').disabled=false; updateRoleButton(); }
 });
 $('download-updates').addEventListener('click',async () => {
   const hash=$('pack').value;

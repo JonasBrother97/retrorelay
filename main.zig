@@ -1509,6 +1509,38 @@ fn updateBetter(a: A, base: []const u8, candidate: Game, current: Game) bool {
     return candidate_version > current_version;
 }
 
+fn importDownloaded(a: A, pack: Pack) !usize {
+    if (!eql(u8, pack.role, "games") or pack.pending) return 0;
+    const all = try files(a, pack.hash);
+    const scoped = try scopedFiles(a, all, pack.path);
+    var existing = std.StringHashMap(void).init(a);
+    {
+        const db = try openDb();
+        defer _ = c.sqlite3_close(db);
+        const q = try statement(db, "SELECT idx FROM jobs WHERE hash=?");
+        defer _ = c.sqlite3_finalize(q);
+        bind(q, 1, pack.hash);
+        while (c.sqlite3_step(q) == c.SQLITE_ROW) {
+            const key = try std.fmt.allocPrint(a, "{d}", .{c.sqlite3_column_int64(q, 0)});
+            try existing.put(key, {});
+        }
+    }
+    var specs: std.ArrayList(JobSpec) = .empty;
+    var seen = std.StringHashMap(void).init(a);
+    for (scoped) |game| {
+        if (game.progress < 1) continue;
+        const kind = media.fileKind(a, game.name) catch continue;
+        if (!eql(u8, kind, "base")) continue;
+        const platform = if (pack.platform.len > 0) pack.platform else (media.detect(a, game.name, pack.name) catch "");
+        if (media.platform(platform) == null or !supported(game, platform)) continue;
+        const key = try std.fmt.allocPrint(a, "{d}", .{game.index});
+        if (existing.contains(key)) continue;
+        _ = try addSpec(a, &specs, &seen, pack.hash, game, platform, "batocera");
+    }
+    try putJobs(specs.items);
+    return specs.items.len;
+}
+
 const ScanResult = struct { checked: usize, added: usize };
 
 fn scanUpdates(a: A, pack: Pack) !ScanResult {
@@ -1734,7 +1766,7 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
     }
     const upload: *Upload = @ptrCast(@alignCast(context.*.?));
     if (upload_size.* != 0) {
-        const limit: usize = if (eql(u8, path, "/api/packs")) 32 * 1024 * 1024 else if (eql(u8, path, "/api/jobs") or eql(u8, path, "/api/packs/rename") or eql(u8, path, "/api/packs/remove") or eql(u8, path, "/api/packs/role") or eql(u8, path, "/api/packs/platform") or eql(u8, path, "/api/packs/path") or eql(u8, path, "/api/games/remove") or eql(u8, path, "/api/packs/updates") or eql(u8, path, "/api/games/reprocess") or eql(u8, path, "/api/packs/reprocess")) 128 * 1024 else 0;
+        const limit: usize = if (eql(u8, path, "/api/packs")) 32 * 1024 * 1024 else if (eql(u8, path, "/api/jobs") or eql(u8, path, "/api/packs/rename") or eql(u8, path, "/api/packs/remove") or eql(u8, path, "/api/packs/role") or eql(u8, path, "/api/packs/platform") or eql(u8, path, "/api/packs/path") or eql(u8, path, "/api/games/remove") or eql(u8, path, "/api/packs/updates") or eql(u8, path, "/api/games/reprocess") or eql(u8, path, "/api/packs/reprocess") or eql(u8, path, "/api/packs/import")) 128 * 1024 else 0;
         if (!post or !sameOrigin(conn) or upload_size.* > limit or upload.bytes.items.len > limit - upload_size.*) {
             upload.rejected = true;
         } else if (!upload.rejected) {
@@ -1857,6 +1889,21 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         pack.role = body.role;
         savePack(pack) catch return fail(a, conn, 500, "Não consegui salvar o papel do pack.");
         return sendJson(a, conn, 200, .{ .ok = true, .role = body.role });
+    }
+    if (post and eql(u8, path, "/api/packs/import")) {
+        const Request = struct { hash: []const u8 = "" };
+        const body = jsonParse(Request, a, upload.bytes.items) catch return fail(a, conn, 400, "Pedido de importação inválido.");
+        if (body.hash.len == 0) {
+            const packs = packsAt(a) catch return fail(a, conn, 500, "Banco de packs indisponível.");
+            var count: usize = 0;
+            for (packs) |pack| count += importDownloaded(a, pack) catch continue;
+            return sendJson(a, conn, 200, .{ .ok = true, .count = count });
+        }
+        if (!media.validHash(body.hash)) return fail(a, conn, 400, "Pack inválido.");
+        const pack = (packFor(a, body.hash) catch return fail(a, conn, 500, "Banco de packs indisponível.")) orelse return fail(a, conn, 404, "Pack não configurado.");
+        if (eql(u8, pack.role, "companions")) return fail(a, conn, 400, "Use um pack de jogos para importar baixados.");
+        const count = importDownloaded(a, pack) catch return fail(a, conn, 502, "Não consegui listar o pack no qBittorrent.");
+        return sendJson(a, conn, 200, .{ .ok = true, .count = count });
     }
     if (post and eql(u8, path, "/api/packs/updates")) {
         const Request = struct { hash: []const u8 = "" };

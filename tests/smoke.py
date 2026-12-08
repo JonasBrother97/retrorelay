@@ -43,7 +43,8 @@ def main():
               dict(index=2, name="pack/Existing.chd", progress=1, priority=1, size=10),
               dict(index=3, name="pack/Unmarked.chd", progress=1, priority=0, size=10)],
         ps2: [dict(index=4, name="Example II.iso", progress=1, priority=1, size=11),
-              dict(index=5, name="Unsafe.zip", progress=1, priority=1, size=0)],
+              dict(index=5, name="Unsafe.zip", progress=1, priority=1, size=0),
+              dict(index=50, name="Example III.iso", progress=1, priority=0, size=0)],
         gba: [dict(index=0, name="Example GBA.zip", progress=0, priority=1, size=0)],
         metadata: [],
         vita: [dict(index=8,name=vita_game,progress=1,priority=1,size=0)],
@@ -171,6 +172,8 @@ def main():
             z.writestr("Disc/track.bin", b"disc-fixture")
         files[ps1][0]["size"] = archive.stat().st_size
         (root / "downloads/ps2/Example II.iso").write_bytes(b"fixture-iso")
+        (root / "downloads/ps2/Example III.iso").write_bytes(b"fixture-iso-3")
+        files[ps2][2]["size"] = (root / "downloads/ps2/Example III.iso").stat().st_size
         unsafe = root / "downloads/ps2/Unsafe.zip"
         with zipfile.ZipFile(unsafe, "w") as z:
             z.writestr("../is-not-safe.iso", "no")
@@ -327,6 +330,10 @@ def main():
             wait_for(completed)
             assert (root / "roms/psx/Example (USA)/track.bin").read_bytes() == b"disc-fixture"
             assert (root / "roms/ps2/Example II/Example II.iso").read_bytes() == b"fixture-iso"
+            imported = req("/api/packs/import", json.dumps(dict(hash=ps2)).encode(), "application/json")
+            assert imported["ok"] and imported["count"] == 1
+            wait_for(lambda: any(j["hash"] == ps2 and j["idx"] == 50 and j["state"] == "ready" for j in req("/api/jobs")))
+            assert (root / "roms/ps2/Example III/Example III.iso").read_bytes() == b"fixture-iso-3"
             gba_out = root / "generic/gba/Example GBA/Example GBA.zip"
             assert gba_out.is_file()
             assert os.stat(gba_out).st_ino == os.stat(gba_path / "Example GBA.zip").st_ino
