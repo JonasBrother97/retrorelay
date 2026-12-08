@@ -15,7 +15,7 @@ const selectedHere = () => [...selected.values()].filter(x => x.pack === search.
 const actionFor = (game, platform) => {
   if (!platform) return 'Escolha o console';
   const zip = /\.zip$/i.test(game.name);
-  if (platform === 'psvita' && zip) return 'Requer Vita3K';
+  if (platform === 'psvita' && zip) return 'Instalar no Vita3K';
   const playableZip = options.platforms.find(p => p.id === platform)?.zip;
   return zip && !playableZip ? 'Extrair' : 'Copiar direto';
 };

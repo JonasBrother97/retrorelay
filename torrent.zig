@@ -2,21 +2,72 @@ const std = @import("std");
 const eql = std.mem.eql;
 pub const Platform = struct { id: []const u8, name: []const u8, aliases: []const []const u8, formats: []const []const u8, zip: bool = false };
 pub const platforms = [_]Platform{
-    .{ .id = "ps2", .name = "PlayStation 2", .aliases = &.{ "playstation 2", "ps2" }, .formats = &.{ ".chd", ".iso", ".cso", ".zso", ".bin" } },
+    .{ .id = "ps2", .name = "PlayStation 2", .aliases = &.{ "playstation 2", "ps2" }, .formats = &.{ ".chd", ".iso", ".cso", ".zso", ".bin", ".cue" } },
     .{ .id = "psvita", .name = "PlayStation Vita", .aliases = &.{ "playstation vita", "ps vita", "psvita" }, .formats = &.{".psvita"}, .zip = true },
-    .{ .id = "psp", .name = "PlayStation Portable", .aliases = &.{ "playstation portable", "psp" }, .formats = &.{ ".iso", ".cso", ".pbp" } },
-    .{ .id = "psx", .name = "PlayStation", .aliases = &.{ "playstation", "psx", "ps1" }, .formats = &.{ ".chd", ".iso", ".pbp" } },
+    .{ .id = "psp", .name = "PlayStation Portable", .aliases = &.{ "playstation portable", "psp" }, .formats = &.{ ".iso", ".cso", ".pbp", ".chd" } },
+    .{ .id = "psx", .name = "PlayStation", .aliases = &.{ "playstation", "psx", "ps1" }, .formats = &.{ ".chd", ".iso", ".pbp", ".bin", ".cue", ".img" } },
+    .{ .id = "3ds", .name = "Nintendo 3DS", .aliases = &.{ "nintendo 3ds", "3ds" }, .formats = &.{ ".3ds", ".cia", ".cci", ".cxi", ".app" } },
+    .{ .id = "nds", .name = "Nintendo DS", .aliases = &.{ "nintendo ds", "nds" }, .formats = &.{".nds"}, .zip = true },
+    .{ .id = "n64", .name = "Nintendo 64", .aliases = &.{ "nintendo 64", "n64" }, .formats = &.{ ".z64", ".n64", ".v64", ".rom" }, .zip = true },
+    .{ .id = "fds", .name = "Famicom Disk System", .aliases = &.{ "famicom disk system", "fds" }, .formats = &.{".fds"}, .zip = true },
+    .{ .id = "virtualboy", .name = "Virtual Boy", .aliases = &.{ "virtual boy", "virtualboy" }, .formats = &.{ ".vb", ".vboy" }, .zip = true },
     .{ .id = "gba", .name = "Game Boy Advance", .aliases = &.{ "game boy advance", "gba" }, .formats = &.{".gba"}, .zip = true },
     .{ .id = "gbc", .name = "Game Boy Color", .aliases = &.{ "game boy color", "gbc" }, .formats = &.{ ".gbc", ".gb" }, .zip = true },
     .{ .id = "gb", .name = "Game Boy", .aliases = &.{ "game boy", "gb" }, .formats = &.{ ".gb", ".gbc" }, .zip = true },
-    .{ .id = "snes", .name = "Super Nintendo", .aliases = &.{ "super nintendo", "super famicom", "snes" }, .formats = &.{ ".sfc", ".smc" }, .zip = true },
-    .{ .id = "nes", .name = "Nintendo Entertainment System", .aliases = &.{ "nintendo entertainment system", "nes" }, .formats = &.{".nes"}, .zip = true },
+    .{ .id = "snes", .name = "Super Nintendo", .aliases = &.{ "super nintendo", "super famicom", "snes" }, .formats = &.{ ".sfc", ".smc", ".fig", ".swc" }, .zip = true },
+    .{ .id = "nes", .name = "Nintendo Entertainment System", .aliases = &.{ "nintendo entertainment system", "nes" }, .formats = &.{ ".nes", ".unf", ".unif" }, .zip = true },
+    .{ .id = "gamecube", .name = "GameCube", .aliases = &.{ "gamecube", "game cube" }, .formats = &.{ ".rvz", ".iso", ".gcm" } },
+    .{ .id = "wiiu", .name = "Wii U", .aliases = &.{ "wii u", "wiiu" }, .formats = &.{ ".wud", ".wux", ".rpx" } },
+    .{ .id = "wii", .name = "Wii", .aliases = &.{"wii"}, .formats = &.{ ".iso", ".rvz", ".wbfs" } },
+    .{ .id = "switch", .name = "Nintendo Switch", .aliases = &.{ "nintendo switch", "switch" }, .formats = &.{ ".nsp", ".xci" } },
     .{ .id = "mastersystem", .name = "Master System", .aliases = &.{ "master system", "mastersystem", "mark iii" }, .formats = &.{ ".sms", ".bin" }, .zip = true },
     .{ .id = "gamegear", .name = "Game Gear", .aliases = &.{ "game gear", "gamegear" }, .formats = &.{ ".gg", ".bin" }, .zip = true },
     .{ .id = "sega32x", .name = "32X", .aliases = &.{ "32x", "sega 32x", "mega drive 32x" }, .formats = &.{ ".32x", ".md", ".smd", ".bin" }, .zip = true },
+    .{ .id = "megacd", .name = "Mega CD", .aliases = &.{ "mega cd", "sega cd", "megacd" }, .formats = &.{ ".chd", ".cue", ".iso", ".bin" } },
+    .{ .id = "saturn", .name = "Saturn", .aliases = &.{"saturn"}, .formats = &.{ ".chd", ".cue", ".iso", ".bin", ".m3u" } },
+    .{ .id = "dreamcast", .name = "Dreamcast", .aliases = &.{"dreamcast"}, .formats = &.{ ".chd", ".cdi", ".gdi", ".iso", ".bin", ".raw" } },
+    .{ .id = "sg1000", .name = "SG-1000", .aliases = &.{ "sg-1000", "sg1000" }, .formats = &.{ ".sg", ".bin" }, .zip = true },
+    .{ .id = "pico", .name = "Sega Pico", .aliases = &.{ "sega pico", "pico" }, .formats = &.{ ".md", ".bin" }, .zip = true },
+    .{ .id = "gx4000", .name = "GX4000", .aliases = &.{"gx4000"}, .formats = &.{ ".cpr", ".bin" }, .zip = true },
     .{ .id = "megadrive", .name = "Mega Drive / Genesis", .aliases = &.{ "mega drive", "megadrive", "genesis" }, .formats = &.{ ".md", ".bin", ".gen", ".smd" }, .zip = true },
-    .{ .id = "gamecube", .name = "GameCube", .aliases = &.{ "gamecube", "game cube" }, .formats = &.{ ".rvz", ".iso", ".gcm" } },
-    .{ .id = "switch", .name = "Nintendo Switch", .aliases = &.{ "nintendo switch", "switch" }, .formats = &.{ ".nsp", ".xci" } },
+    .{ .id = "pcenginecd", .name = "PC Engine CD", .aliases = &.{ "pc engine cd", "turbografx cd", "pcenginecd" }, .formats = &.{ ".chd", ".cue", ".iso", ".bin" } },
+    .{ .id = "pcengine", .name = "PC Engine", .aliases = &.{ "pc engine", "turbografx", "pce" }, .formats = &.{ ".pce", ".bin" }, .zip = true },
+    .{ .id = "supergrafx", .name = "SuperGrafx", .aliases = &.{ "supergrafx", "super grafx" }, .formats = &.{ ".sgx", ".pce" }, .zip = true },
+    .{ .id = "pcfx", .name = "PC-FX", .aliases = &.{ "pc-fx", "pcfx" }, .formats = &.{ ".chd", ".cue", ".iso", ".bin" } },
+    .{ .id = "neogeocd", .name = "Neo Geo CD", .aliases = &.{ "neo geo cd", "neogeo cd" }, .formats = &.{ ".chd", ".cue", ".iso", ".bin" } },
+    .{ .id = "ngpc", .name = "Neo Geo Pocket Color", .aliases = &.{ "neo geo pocket color", "neogeo pocket color", "ngpc" }, .formats = &.{ ".ngc", ".ngp" }, .zip = true },
+    .{ .id = "ngp", .name = "Neo Geo Pocket", .aliases = &.{ "neo geo pocket", "neogeo pocket", "ngp" }, .formats = &.{ ".ngp", ".ngc" }, .zip = true },
+    .{ .id = "wswanc", .name = "WonderSwan Color", .aliases = &.{ "wonderswan color", "wonder swan color", "wsc" }, .formats = &.{ ".wsc", ".ws" }, .zip = true },
+    .{ .id = "wswan", .name = "WonderSwan", .aliases = &.{ "wonderswan", "wonder swan" }, .formats = &.{ ".ws", ".wsc" }, .zip = true },
+    .{ .id = "atari2600", .name = "Atari 2600", .aliases = &.{ "2600", "atari 2600" }, .formats = &.{ ".a26", ".bin", ".rom" }, .zip = true },
+    .{ .id = "atari5200", .name = "Atari 5200", .aliases = &.{ "5200", "atari 5200" }, .formats = &.{ ".a52", ".bin", ".rom" }, .zip = true },
+    .{ .id = "atari7800", .name = "Atari 7800", .aliases = &.{ "7800", "atari 7800" }, .formats = &.{ ".a78", ".bin", ".rom" }, .zip = true },
+    .{ .id = "lynx", .name = "Atari Lynx", .aliases = &.{ "lynx", "atari lynx" }, .formats = &.{ ".lnx", ".bin" }, .zip = true },
+    .{ .id = "jaguarcd", .name = "Jaguar CD", .aliases = &.{"jaguar cd"}, .formats = &.{ ".chd", ".cue", ".iso", ".bin" } },
+    .{ .id = "jaguar", .name = "Jaguar", .aliases = &.{ "jaguar", "atari jaguar" }, .formats = &.{ ".j64", ".jag", ".rom", ".abs", ".cof", ".bin", ".prg" }, .zip = true },
+    .{ .id = "3do", .name = "3DO", .aliases = &.{"3do"}, .formats = &.{ ".chd", ".cue", ".iso", ".bin" } },
+    .{ .id = "cdi", .name = "CD-i", .aliases = &.{ "cd-i", "philips cd-i" }, .formats = &.{ ".chd", ".cue", ".iso", ".bin" } },
+    .{ .id = "colecovision", .name = "ColecoVision", .aliases = &.{ "colecovision", "coleco vision" }, .formats = &.{ ".col", ".bin", ".rom" }, .zip = true },
+    .{ .id = "intellivision", .name = "Intellivision", .aliases = &.{ "intellivision", "mattel intellivision" }, .formats = &.{ ".int", ".bin", ".rom" }, .zip = true },
+    .{ .id = "videopacplus", .name = "Videopac+ G7400", .aliases = &.{ "videopac+", "videopac plus", "g7400" }, .formats = &.{ ".bin", ".rom" }, .zip = true },
+    .{ .id = "odyssey2", .name = "Odyssey 2", .aliases = &.{ "odyssey 2", "odyssey2", "videopac" }, .formats = &.{ ".bin", ".rom" }, .zip = true },
+    .{ .id = "vectrex", .name = "Vectrex", .aliases = &.{"vectrex"}, .formats = &.{ ".vec", ".bin" }, .zip = true },
+    .{ .id = "channelf", .name = "Channel F", .aliases = &.{ "channel f", "channelf" }, .formats = &.{ ".bin", ".rom" }, .zip = true },
+    .{ .id = "arcadia", .name = "Arcadia 2001", .aliases = &.{ "arcadia 2001", "arcadia" }, .formats = &.{ ".bin", ".rom" }, .zip = true },
+    .{ .id = "astrocade", .name = "Astrocade", .aliases = &.{ "astrocade", "bally astrocade" }, .formats = &.{ ".bin", ".rom" }, .zip = true },
+    .{ .id = "supracan", .name = "Super A'Can", .aliases = &.{ "super acan", "supracan", "super a'can" }, .formats = &.{ ".bin", ".rom" }, .zip = true },
+    .{ .id = "loopy", .name = "Casio Loopy", .aliases = &.{ "casio loopy", "loopy" }, .formats = &.{".bin"} },
+    .{ .id = "gamecom", .name = "Game.com", .aliases = &.{ "game.com", "gamecom" }, .formats = &.{ ".tgc", ".bin", ".rom" }, .zip = true },
+    .{ .id = "pokemini", .name = "Pokemon Mini", .aliases = &.{ "pokemon mini", "pokemini" }, .formats = &.{".min"}, .zip = true },
+    .{ .id = "supervision", .name = "Supervision", .aliases = &.{ "supervision", "watara supervision" }, .formats = &.{ ".sv", ".bin" }, .zip = true },
+    .{ .id = "megaduck", .name = "Mega Duck", .aliases = &.{ "mega duck", "cougar boy", "megaduck" }, .formats = &.{".bin"}, .zip = true },
+    .{ .id = "gamate", .name = "Gamate", .aliases = &.{"gamate"}, .formats = &.{".bin"}, .zip = true },
+    .{ .id = "gmaster", .name = "Game Master", .aliases = &.{ "game master", "gmaster" }, .formats = &.{".bin"}, .zip = true },
+    .{ .id = "ngage", .name = "N-Gage", .aliases = &.{ "n-gage", "ngage" }, .formats = &.{ ".n-gage", ".sis", ".sisx" } },
+    .{ .id = "gp32", .name = "GP32", .aliases = &.{"gp32"}, .formats = &.{ ".smc", ".bin" } },
+    .{ .id = "arduboy", .name = "Arduboy", .aliases = &.{"arduboy"}, .formats = &.{ ".hex", ".arduboy" }, .zip = true },
+    .{ .id = "amigacd32", .name = "Amiga CD32", .aliases = &.{ "cd32", "amiga cd32" }, .formats = &.{ ".chd", ".cue", ".iso", ".bin" } },
+    .{ .id = "amigacdtv", .name = "Amiga CDTV", .aliases = &.{ "cdtv", "amiga cdtv" }, .formats = &.{ ".chd", ".cue", ".iso", ".bin" } },
     .{ .id = "xbox360", .name = "Xbox 360", .aliases = &.{ "xbox 360", "xbox360" }, .formats = &.{ ".iso", ".xex", ".xbox360" } },
     .{ .id = "xbox", .name = "Xbox", .aliases = &.{"xbox"}, .formats = &.{ ".iso", ".squashfs" } },
 };
@@ -185,4 +236,25 @@ test "Console detection prefers the most specific folder" {
     try std.testing.expectEqualStrings("", try detect(a, "Sony - PlayStation 3/Example.zip", "Minerva_Myrient"));
     try std.testing.expectEqualStrings("psx", try detect(a, "Redump/Sony - PlayStation/Example.zip", ""));
     try std.testing.expectEqualStrings("ps2", try detect(a, "Redump/Sony - PlayStation 2/Example.zip", ""));
+    try std.testing.expectEqualStrings("saturn", try detect(a, "Redump/Sega - Saturn/Example.zip", ""));
+    try std.testing.expectEqualStrings("dreamcast", try detect(a, "Redump/Sega - Dreamcast/Example.zip", ""));
+    try std.testing.expectEqualStrings("n64", try detect(a, "No-Intro/Nintendo - Nintendo 64/Example.zip", ""));
+    try std.testing.expectEqualStrings("nds", try detect(a, "No-Intro/Nintendo - Nintendo DS/Example.zip", ""));
+    try std.testing.expectEqualStrings("3ds", try detect(a, "No-Intro/Nintendo - Nintendo 3DS/Example.zip", ""));
+    try std.testing.expectEqualStrings("wiiu", try detect(a, "Redump/Nintendo - Wii U/Example.zip", ""));
+    try std.testing.expectEqualStrings("wii", try detect(a, "Redump/Nintendo - Wii/Example.zip", ""));
+    try std.testing.expectEqualStrings("pcenginecd", try detect(a, "Redump/NEC - PC Engine CD - TurboGrafx-CD/Example.zip", ""));
+    try std.testing.expectEqualStrings("pcengine", try detect(a, "No-Intro/NEC - PC Engine - TurboGrafx 16/Example.zip", ""));
+    try std.testing.expectEqualStrings("ngpc", try detect(a, "No-Intro/SNK - Neo Geo Pocket Color/Example.zip", ""));
+    try std.testing.expectEqualStrings("ngp", try detect(a, "No-Intro/SNK - Neo Geo Pocket/Example.zip", ""));
+    try std.testing.expectEqualStrings("wswanc", try detect(a, "No-Intro/Bandai - WonderSwan Color/Example.zip", ""));
+    try std.testing.expectEqualStrings("wswan", try detect(a, "No-Intro/Bandai - WonderSwan/Example.zip", ""));
+    try std.testing.expectEqualStrings("atari2600", try detect(a, "No-Intro/Atari - 2600/Example.zip", ""));
+    try std.testing.expectEqualStrings("jaguarcd", try detect(a, "Redump/Atari - Jaguar CD/Example.zip", ""));
+    try std.testing.expectEqualStrings("jaguar", try detect(a, "No-Intro/Atari - Jaguar/Example.zip", ""));
+    try std.testing.expectEqualStrings("3do", try detect(a, "Redump/3DO - 3DO Interactive Multiplayer/Example.zip", ""));
+    try std.testing.expectEqualStrings("cdi", try detect(a, "Redump/Philips - CD-i/Example.zip", ""));
+    try std.testing.expectEqualStrings("videopacplus", try detect(a, "No-Intro/Philips - Videopac+/Example.zip", ""));
+    try std.testing.expectEqualStrings("odyssey2", try detect(a, "No-Intro/Magnavox - Odyssey 2/Example.zip", ""));
+    try std.testing.expectEqualStrings("pico", try detect(a, "No-Intro/Sega - Pico/Example.zip", ""));
 }

@@ -396,10 +396,6 @@ fn identifyPack(a: A, pack: Pack, entries: []const Game) !Pack {
     return identified;
 }
 
-fn needsVitaInstall(platform: []const u8, name: []const u8) bool {
-    return eql(u8, platform, "psvita") and eqExt(name, ".zip");
-}
-
 fn refine(a: A, pack: Pack) !Pack {
     const entries = files(a, pack.hash) catch return pack;
     const identified = identifyPack(a, pack, entries) catch return pack;
@@ -474,7 +470,7 @@ fn displayGame(a: A, game: Game, pack: Pack) !Game {
     var view = game;
     view.name = std.fs.path.basename(game.name);
     view.platform = if (pack.platform.len > 0) pack.platform else try media.detect(a, game.name, pack.name);
-    view.action = if (view.platform.len == 0) "" else if (needsVitaInstall(view.platform, game.name)) "vita_install" else if (direct(game.name, view.platform)) "copy" else "extract";
+    view.action = if (view.platform.len == 0) "" else if (direct(game.name, view.platform)) "copy" else "extract";
     return view;
 }
 
@@ -663,14 +659,15 @@ fn extract(a: A, src: [:0]const u8, stage: [:0]const u8, platform: []const u8) !
         if (kind == 0o040000) continue;
         if (kind != 0o100000 or c.archive_entry_hardlink(entry) != null) return error.UnsafePath;
         const name = std.fs.path.basename(path);
-        const psx = eql(u8, platform, "psx");
-        const cue = psx and eqExt(name, ".cue");
-        const image = direct(name, platform) or (!psx and eqExt(name, ".bin"));
-        if (!image and !cue and !(psx and eqExt(name, ".bin"))) continue;
+        const cue = eqExt(name, ".cue");
+        const gdi = eqExt(name, ".gdi");
+        const ccd = eqExt(name, ".ccd");
+        const track = eqExt(name, ".bin") or eqExt(name, ".img") or eqExt(name, ".raw");
+        if (!direct(name, platform) and !cue and !gdi and !ccd and !track) continue;
         for (names.items) |prior| if (std.ascii.eqlIgnoreCase(prior, name)) return error.DuplicateEntry;
         try names.append(a, try a.dupe(u8, name));
         if (names.items.len > 256) return error.ArchiveLimit;
-        launchable = launchable or image or cue;
+        launchable = launchable or direct(name, platform) or cue or gdi;
         const dest = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ stage, name }, 0);
         const out = try outputFile(dest);
         defer _ = c.close(out);
@@ -690,7 +687,6 @@ fn extract(a: A, src: [:0]const u8, stage: [:0]const u8, platform: []const u8) !
 
 fn publish(a: A, job: Job, t: Torrent, game: Game, platform: []const u8) !void {
     const target = destinationFor(job.destination) orelse return error.InvalidDestination;
-    if (eql(u8, target.id, "batocera") and needsVitaInstall(platform, game.name)) return error.VitaInstallRequired;
     const parent = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ target.root, platform }, 0);
     _ = c.mkdir(parent.ptr, 0o755);
     if (!eql(u8, try real(a, parent), parent)) return error.UnsafePath;
@@ -787,7 +783,6 @@ fn explain(err: anyerror) []const u8 {
         error.DestinationExists, error.PublicationFailed => "Já existe um destino ou o HDD recusou a publicação. O jogo existente foi preservado.",
         error.InvalidZip, error.InvalidCue, error.MissingTrack, error.NoDiscImage => "O arquivo não contém uma imagem válida ou está faltando uma faixa do disco.",
         error.UnsafePath, error.DuplicateEntry, error.ArchiveLimit => "O ZIP ou seu caminho contém entradas incompatíveis com a importação.",
-        error.VitaInstallRequired => "O ZIP de Vita requer instalação no Vita3K. Use uma pasta genérica.",
         error.FileChanged => "O arquivo foi removido ou mudou no qBittorrent.",
         else => "Falha ao preparar o jogo. Confira o acesso ao HDD e tente novamente.",
     };
@@ -1021,7 +1016,6 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
             const selected_platform = if (item.platform.len > 0) item.platform else detected;
             if (media.platform(selected_platform) == null) return fail(a, conn, 400, "Escolha o console para cada jogo.");
             if (!supported(game, selected_platform)) return fail(a, conn, 400, "Formato incompatível com o console.");
-            if (eql(u8, destination.id, "batocera") and needsVitaInstall(selected_platform, game.name)) return fail(a, conn, 400, "Os ZIPs de Vita precisam passar pelo Vita3K. Escolha a pasta genérica.");
             planned.append(a, .{ .game = game, .platform = selected_platform }) catch return c.MHD_NO;
         }
         putJobs(batch.pack, planned.items, destination.id) catch return fail(a, conn, 500, "Não consegui registrar as tarefas.");

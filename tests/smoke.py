@@ -32,6 +32,7 @@ def main():
     vita = "4" * 40
     psp = "5" * 40
     xbox360 = "6" * 40
+    saturn = "7" * 40
     vita_game = "No-Intro/Sony - PlayStation Vita (PSN) (Content)/Example (Europe).zip"
     files = {
         ps1: [dict(index=1, name="pack/Example (USA).zip", progress=0, priority=0, size=0),
@@ -45,6 +46,7 @@ def main():
         psp: [dict(index=6, name="Minerva_Myrient/Redump/Sony - PlayStation Portable/Example (Europe).zip", progress=0, priority=0, size=12),
               dict(index=7, name="Minerva_Myrient/Redump/Sony - PlayStation Portable/Example II (USA).zip", progress=0, priority=0, size=13)],
         xbox360: [dict(index=10, name="Minerva_Myrient/Redump/Microsoft - Xbox 360/Example (USA).zip", progress=0, priority=0, size=14)],
+        saturn: [dict(index=11, name="Redump/Sega - Saturn/Example (USA).zip", progress=0, priority=0, size=0)],
     }
     torrents = {
         ps1: dict(hash=ps1, name="Sony PlayStation", state="stoppedDL", save_path="/downloads/torrents/ps1"),
@@ -53,6 +55,7 @@ def main():
     torrents[vita] = dict(hash=vita, name="Minerva_Myrient", state="uploading", save_path="/downloads/torrents/vita")
     torrents[psp] = dict(hash=psp, name="Minerva_Myrient", state="stoppedDL", save_path="/downloads/torrents/psp")
     torrents[xbox360] = dict(hash=xbox360, name="Minerva_Myrient", state="stoppedDL", save_path="/downloads/torrents/xbox360")
+    torrents[saturn] = dict(hash=saturn, name="Minerva_Myrient", state="stoppedDL", save_path="/downloads/torrents/saturn")
     mutations = []
 
     class Qbit(BaseHTTPRequestHandler):
@@ -98,7 +101,7 @@ def main():
                     row = next(x for x in files[action["hash"][0]] if x["index"] == int(index))
                     row["priority"] = int(action["priority"][0])
             elif endpoint == "start":
-                assert action["hashes"] in ([ps1], [gba], [psp])
+                assert action["hashes"] in ([ps1], [gba], [psp], [saturn])
                 for row in files[action["hashes"][0]]:
                     if row["priority"]:
                         row["progress"] = 1
@@ -137,6 +140,12 @@ def main():
         with zipfile.ZipFile(psp_zip, "w") as z:
             z.writestr("Example (Europe).iso", b"psp-fixture")
         files[psp][0]["size"] = psp_zip.stat().st_size
+        saturn_zip = root / "downloads/saturn/Redump/Sega - Saturn/Example (USA).zip"
+        saturn_zip.parent.mkdir(parents=True)
+        with zipfile.ZipFile(saturn_zip, "w") as z:
+            z.writestr("Disc.cue", 'FILE "Disc.bin" BINARY\n TRACK 01 MODE1/2352\n')
+            z.writestr("Disc.bin", b"saturn-fixture")
+        files[saturn][0]["size"] = saturn_zip.stat().st_size
         db = root / "relay.db"
         with sqlite3.connect(db) as conn:
             conn.execute("CREATE TABLE jobs(hash TEXT NOT NULL,idx INTEGER NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL,progress REAL NOT NULL,detail TEXT NOT NULL,UNIQUE(hash,idx))")
@@ -144,6 +153,7 @@ def main():
             conn.execute("CREATE TABLE packs(hash TEXT PRIMARY KEY,platform TEXT NOT NULL,name TEXT NOT NULL,pending INTEGER NOT NULL)")
             conn.execute("INSERT INTO packs VALUES(?,?,'Minerva_Myrient',0)", (psp, ""))
             conn.execute("INSERT INTO packs VALUES(?,?,'',0)", (xbox360, ""))
+            conn.execute("INSERT INTO packs VALUES(?,?,'',0)", (saturn, ""))
         port = available_port()
         env = dict(os.environ, QBIT_URL=f"http://127.0.0.1:{client.server_port}", QBIT_API_KEY="fixture",
             RELAY_DB=str(db), PORT=str(port), DOWNLOADS_DIR=str(root / "downloads"), BATOCERA_ROMS_DIR=str(root / "roms"),
@@ -238,19 +248,14 @@ def main():
             assert req("/api/packs", b"magnet:?xt=urn:btih:" + vita.encode())["hash"] == vita
             result = req("/api/files?" + urlencode(dict(pack=vita)))
             assert "PlayStation Vita" in result["pack_name"]
-            assert result["items"][0]["platform"] == "psvita" and result["items"][0]["action"] == "vita_install"
-            try:
-                enqueue(vita, 8)
-            except HTTPError as exc:
-                assert exc.code == 400
-            else:
-                raise AssertionError("PSN Vita ZIP accepted into the playable library")
-            assert enqueue(vita, 8, "folder")["ok"]
+            assert result["items"][0]["platform"] == "psvita" and result["items"][0]["action"] == "copy"
+            assert enqueue(vita, 8)["ok"]
             assert enqueue(psp, 6)["ok"]
+            assert enqueue(saturn, 11)["ok"]
 
             def completed():
                 rows = {j["idx"]:j["state"] for j in req("/api/jobs")}
-                return rows == {9:"ready",1:"ready",4:"ready",5:"error",0:"ready",8:"ready",6:"ready"}
+                return rows == {9:"ready",1:"ready",4:"ready",5:"error",0:"ready",8:"ready",6:"ready",11:"ready"}
 
             wait_for(completed)
             assert (root / "roms/psx/Example (USA)/track.bin").read_bytes() == b"disc-fixture"
@@ -258,10 +263,12 @@ def main():
             gba_out = root / "generic/gba/Example GBA/Example GBA.zip"
             assert gba_out.is_file()
             assert os.stat(gba_out).st_ino == os.stat(gba_path / "Example GBA.zip").st_ino
-            vita_out = root / "generic/psvita/Example (Europe)/Example (Europe).zip"
+            vita_out = root / "roms/psvita/Example (Europe)/Example (Europe).zip"
             assert vita_out.read_bytes() == vita_path.read_bytes()
             assert os.stat(vita_out).st_ino == os.stat(vita_path).st_ino
             assert (root / "roms/psp/Example (Europe)/Example (Europe).iso").read_bytes() == b"psp-fixture"
+            assert (root / "roms/saturn/Example (USA)/Disc.cue").is_file()
+            assert (root / "roms/saturn/Example (USA)/Disc.bin").read_bytes() == b"saturn-fixture"
             assert not (root / "roms/ps2/Unsafe").exists()
             assert files[ps1][1]["priority"] == 1 and archive.exists()
             assert [event[0] for event in mutations].count("add") == 2
