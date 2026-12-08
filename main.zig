@@ -156,6 +156,63 @@ fn removePack(hash: []const u8) !void {
     if (c.sqlite3_step(s) != c.SQLITE_DONE) return error.Database;
 }
 
+fn removeTree(a: A, path: [:0]const u8) !void {
+    const dir = c.opendir(path.ptr) orelse return error.DeleteFailed;
+    var closed = false;
+    defer {
+        if (!closed) _ = c.closedir(dir);
+    }
+    while (c.readdir(dir)) |entry| {
+        const name = std.mem.sliceTo(&entry.*.d_name, 0);
+        if (eql(u8, name, ".") or eql(u8, name, "..")) continue;
+        const child = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ path, name }, 0);
+        var info: c.struct_stat = undefined;
+        if (c.lstat(child.ptr, &info) != 0) return error.DeleteFailed;
+        if ((info.st_mode & c.S_IFMT) == c.S_IFDIR) {
+            try removeTree(a, child);
+        } else if (c.unlink(child.ptr) != 0) return error.DeleteFailed;
+    }
+    _ = c.closedir(dir);
+    closed = true;
+    if (c.rmdir(path.ptr) != 0) return error.DeleteFailed;
+}
+
+fn removePublished(a: A, hash: []const u8) !void {
+    const db = try openDb();
+    defer _ = c.sqlite3_close(db);
+    const s = try statement(db, "SELECT name,platform,destination FROM jobs WHERE hash=? AND state='ready'");
+    defer _ = c.sqlite3_finalize(s);
+    bind(s, 1, hash);
+    while (true) {
+        const result = c.sqlite3_step(s);
+        if (result == c.SQLITE_DONE) break;
+        if (result != c.SQLITE_ROW) return error.Database;
+        const name = try col(a, s, 0);
+        const platform = try col(a, s, 1);
+        const destination = try col(a, s, 2);
+        const target = destinationFor(destination) orelse continue;
+        if (!safeRelative(platform)) continue;
+        const stem = std.fs.path.stem(std.fs.path.basename(name));
+        if (!safeRelative(stem)) continue;
+        const dest = try std.fmt.allocPrintSentinel(a, "{s}/{s}/{s}", .{ target.root, platform, stem }, 0);
+        if (!nested(target.root, dest)) continue;
+        var info: c.struct_stat = undefined;
+        if (c.lstat(dest.ptr, &info) != 0) continue;
+        if ((info.st_mode & c.S_IFMT) != c.S_IFDIR) continue;
+        if (!eql(u8, try real(a, dest), dest)) continue;
+        try removeTree(a, dest);
+    }
+}
+
+fn removeJobs(hash: []const u8) !void {
+    const db = try openDb();
+    defer _ = c.sqlite3_close(db);
+    const s = try statement(db, "DELETE FROM jobs WHERE hash=?");
+    defer _ = c.sqlite3_finalize(s);
+    bind(s, 1, hash);
+    if (c.sqlite3_step(s) != c.SQLITE_DONE) return error.Database;
+}
+
 fn savePack(pack: Pack) !void {
     const db = try openDb();
     defer _ = c.sqlite3_close(db);
@@ -1006,7 +1063,7 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         return sendJson(a, conn, 200, .{ .ok = true, .name = packLabel(body.hash, pack.name) });
     }
     if (post and eql(u8, path, "/api/packs/remove")) {
-        const Request = struct { hash: []const u8 = "", mode: []const u8 = "list" };
+        const Request = struct { hash: []const u8 = "", mode: []const u8 = "list", delete_published: bool = false };
         const body = jsonParse(Request, a, upload.bytes.items) catch return fail(a, conn, 400, "Pedido de remoção inválido.");
         if (!media.validHash(body.hash)) return fail(a, conn, 400, "Pack inválido.");
         const delete_files = eql(u8, body.mode, "files");
@@ -1016,11 +1073,13 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         _ = (packFor(a, body.hash) catch return fail(a, conn, 500, "Banco de packs indisponível.")) orelse return fail(a, conn, 404, "Pack não configurado.");
         const active = jobs(a, true) catch return fail(a, conn, 500, "Banco de tarefas indisponível.");
         for (active) |job| if (eql(u8, job.hash, body.hash)) return fail(a, conn, 409, "Há importações ativas para este pack.");
+        if (body.delete_published) removePublished(a, body.hash) catch return fail(a, conn, 500, "Não consegui apagar os jogos publicados no Batocera.");
         if (torrent) {
             const form = std.fmt.allocPrint(a, "hashes={s}&deleteFiles={s}", .{ body.hash, if (delete_files) "true" else "false" }) catch return fail(a, conn, 500, "Não consegui preparar a remoção.");
             _ = qbit(a, "delete", form) catch return fail(a, conn, 502, "Não consegui remover o torrent do qBittorrent.");
         }
         removePack(body.hash) catch return fail(a, conn, 500, "Não consegui remover o pack.");
+        removeJobs(body.hash) catch {};
         setPackName(body.hash, "") catch {};
         return sendJson(a, conn, 200, .{ .ok = true });
     }

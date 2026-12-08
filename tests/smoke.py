@@ -308,10 +308,13 @@ def main():
             assert req("/api/packs/remove", json.dumps(dict(hash=xbox360)).encode(), "application/json")["ok"]
             assert not any(p["hash"] == xbox360 for p in req("/api/packs"))
             assert xbox360 in torrents
-            assert req("/api/packs/remove", json.dumps(dict(hash=psp, mode="torrent")).encode(), "application/json")["ok"]
+            assert req("/api/packs/remove", json.dumps(dict(hash=psp, mode="torrent", delete_published=True)).encode(), "application/json")["ok"]
             assert psp not in torrents and not any(p["hash"] == psp for p in req("/api/packs"))
-            assert req("/api/packs/remove", json.dumps(dict(hash=saturn, mode="files")).encode(), "application/json")["ok"]
+            assert not (root / "roms/psp/Example (Europe)").exists()
+            assert req("/api/packs/remove", json.dumps(dict(hash=saturn, mode="files", delete_published=True)).encode(), "application/json")["ok"]
             assert saturn not in torrents and not any(p["hash"] == saturn for p in req("/api/packs"))
+            assert not (root / "roms/saturn/Example (USA)").exists()
+            assert (root / "generic/gba/Example GBA/Example GBA.zip").exists()
             assert not (root / "roms/ps2/Unsafe").exists()
             assert files[ps1][1]["priority"] == 1 and archive.exists()
             assert [event[0] for event in mutations].count("add") == 2

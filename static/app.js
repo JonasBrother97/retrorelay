@@ -304,6 +304,7 @@ $('remove-pack').addEventListener('click',() => {
   if (!hash) return;
   $('remove-name').textContent=$('pack').options[$('pack').selectedIndex]?.text || 'pack';
   document.querySelector('input[name=remove-mode][value=list]').checked=true;
+  $('remove-published').checked=false;
   $('remove-status').textContent='';
   $('remove-dialog').showModal();
 });
@@ -313,18 +314,21 @@ $('remove-form').addEventListener('submit',async event => {
   const hash=$('pack').value;
   if (!hash) return;
   const mode=document.querySelector('input[name=remove-mode]:checked').value;
+  const deletePublished=$('remove-published').checked;
   if (mode==='files' && !confirm('Apagar também os arquivos baixados do qBittorrent? Esta ação não pode ser desfeita.')) return;
+  if (deletePublished && !confirm('Apagar também os jogos já publicados em roms? Os arquivos em Batocera serão removidos.')) return;
   $('remove-submit').disabled=true;
   try {
-    await api('/api/packs/remove',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':'application/json'},body:JSON.stringify({hash,mode})});
+    await api('/api/packs/remove',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':'application/json'},body:JSON.stringify({hash,mode,delete_published:deletePublished})});
     $('remove-dialog').close();
     await loadPacks('');
     const first=$('pack').value;
     search={pack:first,term:'',status:'',region:''};
     if (first) await list(); else { $('games').replaceChildren(); $('status').textContent='Nenhum pack na lista.'; }
-    $('status').textContent = mode==='files' ? 'Pack, torrent e arquivos removidos. Jogos já publicados no Batocera permanecem.'
+    $('status').textContent = (mode==='files' ? 'Pack, torrent e arquivos removidos.'
       : mode==='torrent' ? 'Pack e torrent removidos; arquivos baixados mantidos.'
-      : 'Pack removido da lista. O torrent continua no qBittorrent.';
+      : 'Pack removido da lista. O torrent continua no qBittorrent.')
+      + (deletePublished ? ' Jogos publicados no Batocera apagados.' : '');
   } catch (error) { $('remove-status').textContent=error.message; }
   finally { $('remove-submit').disabled=false; }
 });
