@@ -454,6 +454,7 @@ $('send').addEventListener('click',async () => {
   const destination=$('destination').value;
   const items=selectedHere();
   const pack=search.pack;
+  $('status').textContent='Enviando seleção e procurando updates/DLC…';
   try {
     const result=await api('/api/jobs',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':'application/json'},
       body:JSON.stringify({pack,destination,items:items.map(item => ({file:item.index,platform:item.platform}))})});
@@ -462,7 +463,7 @@ $('send').addEventListener('click',async () => {
       selected.delete(key);
       ignored.add(key);
     }
-    $('status').textContent=`${items.length} jogo(s) enviado(s) à fila` + (result.companions ? ` · ${result.companions} update/DLC` : '') + '.';
+    $('status').textContent=result.companions ? `${items.length} jogo(s) enviado(s) à fila · ${result.companions} update/DLC.` : `${items.length} jogo(s) enviado(s) à fila.`;
   } catch(error) {
     $('status').textContent=error.message;
   }
@@ -485,4 +486,4 @@ $('send').addEventListener('click',async () => {
     await refreshJobs();
   } catch(error) { $('status').textContent=error.message; }
 })();
-setInterval(refreshJobs,5000);
+setInterval(refreshJobs,3000);

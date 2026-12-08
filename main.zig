@@ -5,7 +5,7 @@ const A = std.mem.Allocator;
 const eql = std.mem.eql;
 const Pack = struct { hash: []const u8, platform: []const u8, name: []const u8 = "", pending: bool = false, role: []const u8 = "games", configured: bool = false, path: []const u8 = "" };
 const Destination = struct { id: []const u8, label: []const u8, root: []const u8, display: []const u8 = "", flat: bool = false, hidden: bool = false };
-const Torrent = struct { hash: []const u8, save_path: []const u8, state: []const u8, name: []const u8 = "", tags: []const u8 = "" };
+const Torrent = struct { hash: []const u8, save_path: []const u8, state: []const u8, name: []const u8 = "", tags: []const u8 = "", dlspeed: u64 = 0, eta: u64 = 0, num_seeds: u32 = 0, num_leechs: u32 = 0 };
 const Game = struct { index: u32, name: []const u8, progress: f64, priority: u8, size: u64, platform: []const u8 = "", action: []const u8 = "", kind: []const u8 = "" };
 const Selection = struct { file: u32, platform: []const u8 = "" };
 const Batch = struct { pack: []const u8, destination: []const u8 = "batocera", items: []const Selection };
@@ -904,10 +904,16 @@ fn process(a: A, job: Job, torrent: Torrent, all: []const Game, platform: []cons
                 _ = try qbit(a, "start", form);
             }
         }
-        const detail = if (game.priority == 0 and !eql(u8, job.state, "queued"))
-            "Arquivo desmarcado no qBittorrent."
-        else
-            "";
+        var detail: []const u8 = "";
+        if (game.priority == 0 and !eql(u8, job.state, "queued")) {
+            detail = "Arquivo desmarcado no qBittorrent.";
+        } else if (torrent.dlspeed > 0 or (torrent.eta > 0 and torrent.eta < 8640000)) {
+            const speed = if (torrent.dlspeed > 0) try std.fmt.allocPrint(a, "{d} KB/s", .{torrent.dlspeed / 1024}) else "";
+            const eta = if (torrent.eta > 0 and torrent.eta < 8640000) try std.fmt.allocPrint(a, "ETA {d} min", .{torrent.eta / 60}) else "";
+            detail = try std.fmt.allocPrint(a, "{s}{s}{s}", .{ speed, if (speed.len > 0 and eta.len > 0) " · " else "", eta });
+        } else {
+            detail = "Aguardando dados do qBittorrent.";
+        }
         update(job, "downloading", game.progress, detail);
         return;
     }
@@ -976,7 +982,7 @@ fn worker(_: ?*anyopaque) callconv(.c) ?*anyopaque {
         var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
         workOnce(arena.allocator()) catch {};
         arena.deinit();
-        _ = c.sleep(5);
+        _ = c.sleep(3);
     }
 }
 
