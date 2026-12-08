@@ -216,7 +216,7 @@ def main():
             BATOCERA_SAVES_DIR=str(root / "saves"),
             RELAY_PACKS=json.dumps([dict(hash=ps1, platform="psx"), dict(hash=ps2, platform="ps2")]),
             RELAY_DESTINATIONS=json.dumps([dict(id="folder", label="Generic", root=str(root / "generic"))]),
-            UPDATES_DIR=str(root / "updates"))
+            UPDATES_DIR=str(root / "updates"), RELAY_WORKERS="2")
         proc = subprocess.Popen(["./retrorelay"], env=env)
 
         def req(path, data=None, content="text/plain", guard=True):
@@ -329,6 +329,12 @@ def main():
 
             wait_for(completed)
             assert (root / "roms/psx/Example (USA)/track.bin").read_bytes() == b"disc-fixture"
+            first_page = req("/api/jobs?offset=0&limit=2")
+            second_page = req("/api/jobs?offset=2&limit=2")
+            assert len(first_page) == 2 and len(second_page) == 2
+            assert {(j["hash"], j["idx"]) for j in first_page} != {(j["hash"], j["idx"]) for j in second_page}
+            summary = req("/api/jobs/summary")
+            assert summary["total"] >= 5 and isinstance(summary["packs"], list)
             assert (root / "roms/ps2/Example II/Example II.iso").read_bytes() == b"fixture-iso"
             imported = req("/api/packs/import", json.dumps(dict(hash=ps2)).encode(), "application/json")
             assert imported["ok"] and imported["count"] == 1

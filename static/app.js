@@ -217,14 +217,25 @@ async function enqueue(item,destination) {
   await api('/api/jobs?' + new URLSearchParams({pack:item.pack,file:item.index,platform:item.platform || '',destination}),
     {method:'POST',headers:{'X-RetroRelay':'1'}});
 }
+let queueOffset = 0;
+const QUEUE_PAGE = 20;
 async function refreshJobs() {
   try {
-    const jobs = await api('/api/jobs');
-    const activeCount = jobs.filter(job => job.hash === search.pack && ['queued','downloading','preparing'].includes(job.state)).length;
+    const [summary, jobs] = await Promise.all([
+      api('/api/jobs/summary'),
+      api('/api/jobs?' + new URLSearchParams({offset: queueOffset, limit: QUEUE_PAGE})),
+    ]);
+    const activeCount = search.pack === ALL ? summary.active : ((summary.packs || []).find(p => p.hash === search.pack)?.active || 0);
     $('downloading-games').textContent = `Baixando (${activeCount})`;
     $('jobs').replaceChildren();
-    $('badge').textContent = jobs.filter(job => !['ready','error'].includes(job.state)).length;
-    $('queue-status').textContent = jobs.length ? '' : 'Nada na fila.';
+    $('badge').textContent = summary.active;
+    $('queue-status').textContent = jobs.length ? '' : (queueOffset > 0 ? 'Voltando para a primeira página…' : 'Nada na fila.');
+    if (!jobs.length && queueOffset > 0) { queueOffset = Math.max(0, queueOffset - QUEUE_PAGE); return refreshJobs(); }
+    const pages = Math.max(1, Math.ceil(summary.total / QUEUE_PAGE));
+    const page = Math.floor(queueOffset / QUEUE_PAGE) + 1;
+    $('queue-page').textContent = `Página ${page} de ${pages} · ${summary.total} job(s)`;
+    $('queue-prev').disabled = queueOffset === 0;
+    $('queue-next').disabled = queueOffset + QUEUE_PAGE >= summary.total;
     for (const job of jobs) {
       const caption = stateNames[job.state] + (job.state === 'downloading' ? ' · ' + percent(job.progress) : '');
       const view = row(job.name.split('/').pop(), [options?.destinations.find(x => x.id === job.destination)?.label,job.detail].filter(Boolean).join(' · '));
@@ -239,6 +250,16 @@ async function refreshJobs() {
         });
         view.append(retry);
       }
+      const remove = element('button','Remover');
+      remove.addEventListener('click',async () => {
+        if (!confirm(`Remover "${job.name.split('/').pop()}" da fila? Se já estiver publicado, a saída final também será apagada.`)) return;
+        remove.disabled = true;
+        try {
+          await api('/api/games/remove',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':'application/json'},body:JSON.stringify({hash:job.hash,idx:job.idx,force:true})});
+          await refreshJobs();
+        } catch (error) { $('queue-status').textContent=error.message;remove.disabled=false; }
+      });
+      view.append(remove);
       $('jobs').append(view);
     }
   } catch (error) {
@@ -592,4 +613,6 @@ $('send').addEventListener('click',async () => {
     await refreshJobs();
   } catch(error) { $('status').textContent=error.message; }
 })();
+$('queue-prev').addEventListener('click',() => { queueOffset = Math.max(0, queueOffset - QUEUE_PAGE); refreshJobs(); });
+$('queue-next').addEventListener('click',() => { queueOffset += QUEUE_PAGE; refreshJobs(); });
 setInterval(refreshJobs,3000);

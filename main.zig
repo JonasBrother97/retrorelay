@@ -25,6 +25,7 @@ const Config = struct {
     link: bool,
     saves: []const u8,
     saves_display: []const u8,
+    workers: usize,
 };
 var cfg: Config = undefined;
 var add_lock: c.pthread_mutex_t = undefined;
@@ -393,7 +394,7 @@ fn removeVitaMarker(a: A, title: []const u8) !void {
     }
 }
 
-fn removeGame(a: A, hash: []const u8, idx: u32) !void {
+fn removeGame(a: A, hash: []const u8, idx: u32, force: bool) !void {
     const db = try openDb();
     defer _ = c.sqlite3_close(db);
     const s = try statement(db, "SELECT name,platform,destination,state,detail FROM jobs WHERE hash=? AND idx=?");
@@ -411,7 +412,14 @@ fn removeGame(a: A, hash: []const u8, idx: u32) !void {
         found = true;
         const state = try col(a, s, 3);
         if (!eql(u8, state, "ready")) {
-            if (eql(u8, state, "queued") or eql(u8, state, "downloading") or eql(u8, state, "preparing")) active = true;
+            if (eql(u8, state, "queued") or eql(u8, state, "downloading") or eql(u8, state, "preparing")) {
+                if (force) {
+                    const form = try std.fmt.allocPrint(a, "hash={s}&id={d}&priority=0", .{ hash, idx });
+                    _ = qbit(a, "filePrio", form) catch {};
+                } else {
+                    active = true;
+                }
+            }
             continue;
         }
         const name = try col(a, s, 0);
@@ -421,7 +429,7 @@ fn removeGame(a: A, hash: []const u8, idx: u32) !void {
         try removeOutput(a, name, platform, destination, detail);
     }
     _ = c.sqlite3_finalize(s);
-    if (active) return error.ActiveJob;
+    if (active and !force) return error.ActiveJob;
     if (!found) return error.NotImported;
     const d = try statement(db, "DELETE FROM jobs WHERE hash=? AND idx=?");
     defer _ = c.sqlite3_finalize(d);
@@ -641,6 +649,8 @@ fn setPackName(hash: []const u8, name: []const u8) !void {
 }
 
 fn migrate(db: *c.sqlite3) !void {
+    _ = c.sqlite3_exec(db, "PRAGMA journal_mode=WAL", null, null, null);
+    _ = c.sqlite3_exec(db, "PRAGMA synchronous=NORMAL", null, null, null);
     const old = "CREATE TABLE IF NOT EXISTS jobs(hash TEXT NOT NULL,idx INTEGER NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL,progress REAL NOT NULL,detail TEXT NOT NULL,UNIQUE(hash,idx))";
     const new = "CREATE TABLE jobs_v2(hash TEXT NOT NULL,idx INTEGER NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL,progress REAL NOT NULL,detail TEXT NOT NULL,platform TEXT NOT NULL,destination TEXT NOT NULL,UNIQUE(hash,idx,destination))";
     if (c.sqlite3_exec(db, old, null, null, null) != c.SQLITE_OK or
@@ -882,14 +892,7 @@ fn col(a: A, s: *c.sqlite3_stmt, i: c_int) ![]const u8 {
     const ptr = c.sqlite3_column_text(s, i);
     return if (ptr == null) "" else a.dupe(u8, ptr[0..@intCast(c.sqlite3_column_bytes(s, i))]);
 }
-fn jobs(a: A, active: bool) ![]Job {
-    const db = try openDb();
-    defer _ = c.sqlite3_close(db);
-    const s = try statement(db, if (active)
-        "SELECT * FROM jobs WHERE state IN ('queued','downloading','preparing') ORDER BY rowid"
-    else
-        "SELECT * FROM jobs ORDER BY rowid DESC LIMIT 250");
-    defer _ = c.sqlite3_finalize(s);
+fn readJobs(a: A, s: *c.sqlite3_stmt) ![]Job {
     var out: std.ArrayList(Job) = .empty;
     while (true) {
         const result = c.sqlite3_step(s);
@@ -907,6 +910,54 @@ fn jobs(a: A, active: bool) ![]Job {
         });
     }
     return out.items;
+}
+
+fn jobs(a: A, active: bool) ![]Job {
+    const db = try openDb();
+    defer _ = c.sqlite3_close(db);
+    const s = try statement(db, if (active)
+        "SELECT * FROM jobs WHERE state IN ('queued','downloading','preparing') ORDER BY rowid"
+    else
+        "SELECT * FROM jobs ORDER BY rowid DESC LIMIT 250");
+    defer _ = c.sqlite3_finalize(s);
+    return readJobs(a, s);
+}
+
+fn jobsPage(a: A, offset: usize, limit: usize) ![]Job {
+    const db = try openDb();
+    defer _ = c.sqlite3_close(db);
+    const s = try statement(db, "SELECT * FROM jobs ORDER BY rowid DESC LIMIT ? OFFSET ?");
+    defer _ = c.sqlite3_finalize(s);
+    _ = c.sqlite3_bind_int64(s, 1, @intCast(limit));
+    _ = c.sqlite3_bind_int64(s, 2, @intCast(offset));
+    return readJobs(a, s);
+}
+
+const PackActive = struct { hash: []const u8, active: usize };
+const JobSummary = struct { active: usize, total: usize, packs: []const PackActive };
+
+fn jobSummary(a: A) !JobSummary {
+    const db = try openDb();
+    defer _ = c.sqlite3_close(db);
+    var summary = JobSummary{ .active = 0, .total = 0, .packs = &.{} };
+    {
+        const s = try statement(db, "SELECT COUNT(*) FROM jobs");
+        defer _ = c.sqlite3_finalize(s);
+        if (c.sqlite3_step(s) == c.SQLITE_ROW) summary.total = @intCast(c.sqlite3_column_int64(s, 0));
+    }
+    {
+        const s = try statement(db, "SELECT COUNT(*) FROM jobs WHERE state IN ('queued','downloading','preparing')");
+        defer _ = c.sqlite3_finalize(s);
+        if (c.sqlite3_step(s) == c.SQLITE_ROW) summary.active = @intCast(c.sqlite3_column_int64(s, 0));
+    }
+    var packs: std.ArrayList(PackActive) = .empty;
+    {
+        const s = try statement(db, "SELECT hash, COUNT(*) FROM jobs WHERE state IN ('queued','downloading','preparing') GROUP BY hash");
+        defer _ = c.sqlite3_finalize(s);
+        while (c.sqlite3_step(s) == c.SQLITE_ROW) try packs.append(a, .{ .hash = try col(a, s, 0), .active = @intCast(c.sqlite3_column_int64(s, 1)) });
+    }
+    summary.packs = packs.items;
+    return summary;
 }
 fn putJobs(specs: []const JobSpec) !void {
     const db = try openDb();
@@ -1643,7 +1694,19 @@ fn scanUpdates(a: A, pack: Pack) !ScanResult {
     return .{ .checked = checked, .added = specs.items.len };
 }
 
-fn workOnce(a: A) !void {
+fn partitionOf(hash: []const u8, idx: u32, total: usize) usize {
+    if (total <= 1) return 0;
+    var value: u64 = 1469598103934665603;
+    for (hash) |ch| {
+        value ^= ch;
+        value *%= 1099511628211;
+    }
+    value ^= idx;
+    value *%= 1099511628211;
+    return @intCast(value % @as(u64, total));
+}
+
+fn workOnce(a: A, worker_id: usize, workers: usize) !void {
     const pending = try jobs(a, true);
     const packs = try packsAt(a);
     var has_pending = false;
@@ -1654,6 +1717,7 @@ fn workOnce(a: A) !void {
     if (pending.len == 0 and !has_pending) return;
     const torrents = try jsonParse([]Torrent, a, try qbit(a, "info", null));
     for (packs) |pack| if (pack.pending) {
+        if (partitionOf(pack.hash, 0, workers) != worker_id) continue;
         for (torrents) |t| if (eql(u8, t.hash, pack.hash)) {
             stagePack(a, pack, t) catch {};
             break;
@@ -1661,6 +1725,7 @@ fn workOnce(a: A) !void {
     };
     var catalog = std.StringHashMap([]const Game).init(a);
     for (pending) |job| {
+        if (partitionOf(job.hash, job.idx, workers) != worker_id) continue;
         const pack = (try packFor(a, job.hash)) orelse {
             update(job, "error", job.progress, "Pack removido da configuração.");
             continue;
@@ -1687,10 +1752,13 @@ fn workOnce(a: A) !void {
     }
 }
 
-fn worker(_: ?*anyopaque) callconv(.c) ?*anyopaque {
+const WorkerCtx = struct { id: usize, total: usize };
+
+fn worker(ctx: ?*anyopaque) callconv(.c) ?*anyopaque {
+    const context: *const WorkerCtx = @ptrCast(@alignCast(ctx orelse return null));
     while (true) {
         var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-        workOnce(arena.allocator()) catch {};
+        workOnce(arena.allocator(), context.id, context.total) catch {};
         arena.deinit();
         _ = c.sleep(3);
     }
@@ -1833,8 +1901,19 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
             }.lessThan);
             return sendJson(a, conn, 200, .{ .pack_name = packLabel(hash, pack.name), .path = pack.path, .folders = list.items });
         }
+        if (eql(u8, path, "/api/jobs/summary")) {
+            return sendJson(a, conn, 200, jobSummary(a) catch return fail(a, conn, 500, "Banco de tarefas indisponível."));
+        }
         if (eql(u8, path, "/api/jobs")) {
-            return sendJson(a, conn, 200, jobs(a, false) catch return fail(a, conn, 500, "Banco de tarefas indisponível."));
+            var offset: usize = 0;
+            var limit: usize = 250;
+            const offset_text = parameter(conn, "offset");
+            const limit_text = parameter(conn, "limit");
+            if (offset_text.len > 0) offset = std.fmt.parseInt(usize, offset_text, 10) catch 0;
+            if (limit_text.len > 0) limit = std.fmt.parseInt(usize, limit_text, 10) catch 250;
+            if (limit == 0 or limit > 500) limit = 250;
+            if (offset > 1_000_000) offset = 0;
+            return sendJson(a, conn, 200, jobsPage(a, offset, limit) catch return fail(a, conn, 500, "Banco de tarefas indisponível."));
         }
     }
     if (post and eql(u8, path, "/api/packs/rename")) {
@@ -1928,10 +2007,10 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         return sendJson(a, conn, 200, .{ .ok = true, .checked = result.checked, .added = result.added });
     }
     if (post and eql(u8, path, "/api/games/remove")) {
-        const Request = struct { hash: []const u8 = "", idx: u32 = 0 };
+        const Request = struct { hash: []const u8 = "", idx: u32 = 0, force: bool = false };
         const body = jsonParse(Request, a, upload.bytes.items) catch return fail(a, conn, 400, "Pedido de remoção inválido.");
         if (!media.validHash(body.hash)) return fail(a, conn, 400, "Pack inválido.");
-        removeGame(a, body.hash, body.idx) catch |err| switch (err) {
+        removeGame(a, body.hash, body.idx, body.force) catch |err| switch (err) {
             error.ActiveJob => return fail(a, conn, 409, "O jogo ainda está na fila de importação."),
             error.NotImported => return fail(a, conn, 404, "Jogo não importado."),
             else => return fail(a, conn, 500, "Não consegui remover o jogo."),
@@ -2229,9 +2308,11 @@ pub fn main() !void {
         for (targets.items) |target| if (eql(u8, target.id, "updates") or eql(u8, target.root, updates_root) or nested(target.root, updates_root) or nested(updates_root, target.root)) return error.InvalidConfiguration;
         try targets.append(a, .{ .id = "updates", .label = "Updates/DLC", .root = updates_root, .display = updates_root, .flat = true, .hidden = true });
     }
+    const workers = std.fmt.parseInt(usize, env("RELAY_WORKERS", "1"), 10) catch return error.InvalidConfiguration;
+    if (workers < 1 or workers > 4) return error.InvalidConfiguration;
     const link_mode = env("RELAY_LINK_MODE", "hardlink");
     if (!std.ascii.eqlIgnoreCase(link_mode, "hardlink") and !std.ascii.eqlIgnoreCase(link_mode, "copy")) return error.InvalidConfiguration;
-    cfg = .{ .packs = packs, .url = url, .key = key, .remote = remote, .downloads = downloads, .destinations = targets.items, .link_hosts = env("TORRENT_LINK_HOSTS", "minerva-archive.org,www.minerva-archive.org"), .db = try a.dupeSentinel(u8, env("RELAY_DB", "retrorelay.db"), 0), .names = undefined, .link = std.ascii.eqlIgnoreCase(link_mode, "hardlink"), .saves = saves, .saves_display = saves_display };
+    cfg = .{ .packs = packs, .url = url, .key = key, .remote = remote, .downloads = downloads, .destinations = targets.items, .link_hosts = env("TORRENT_LINK_HOSTS", "minerva-archive.org,www.minerva-archive.org"), .db = try a.dupeSentinel(u8, env("RELAY_DB", "retrorelay.db"), 0), .names = undefined, .link = std.ascii.eqlIgnoreCase(link_mode, "hardlink"), .saves = saves, .saves_display = saves_display, .workers = workers };
     cfg.names = try std.fmt.allocPrintSentinel(a, "{s}/pack-names.json", .{std.fs.path.dirname(cfg.db) orelse "."}, 0);
     const lockpath = try std.fmt.allocPrintSentinel(a, "{s}.lock", .{cfg.db}, 0);
     const lock = c.open(lockpath.ptr, c.O_CREAT | c.O_RDWR | c.O_NOFOLLOW, @as(c.mode_t, 0o600));
@@ -2259,7 +2340,12 @@ pub fn main() !void {
     defer c.MHD_stop_daemon(daemon);
     var names_thread: c.pthread_t = undefined;
     if (c.pthread_create(&names_thread, null, &namesWorker, null) != 0) return error.WorkerStart;
-    var thread: c.pthread_t = undefined;
-    if (c.pthread_create(&thread, null, &worker, null) != 0) return error.WorkerStart;
-    _ = c.pthread_join(thread, null);
+    var contexts: [4]WorkerCtx = undefined;
+    var threads: [4]c.pthread_t = undefined;
+    var started: usize = 0;
+    while (started < cfg.workers) : (started += 1) {
+        contexts[started] = .{ .id = started, .total = cfg.workers };
+        if (c.pthread_create(&threads[started], null, &worker, @ptrCast(&contexts[started])) != 0) return error.WorkerStart;
+    }
+    for (threads[0..cfg.workers]) |thread| _ = c.pthread_join(thread, null);
 }
