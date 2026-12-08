@@ -11,6 +11,9 @@ pub const platforms = [_]Platform{
     .{ .id = "gb", .name = "Game Boy", .aliases = &.{ "game boy", "gb" }, .formats = &.{ ".gb", ".gbc" }, .zip = true },
     .{ .id = "snes", .name = "Super Nintendo", .aliases = &.{ "super nintendo", "super famicom", "snes" }, .formats = &.{ ".sfc", ".smc" }, .zip = true },
     .{ .id = "nes", .name = "Nintendo Entertainment System", .aliases = &.{ "nintendo entertainment system", "nes" }, .formats = &.{".nes"}, .zip = true },
+    .{ .id = "mastersystem", .name = "Master System", .aliases = &.{ "master system", "mastersystem", "mark iii" }, .formats = &.{ ".sms", ".bin" }, .zip = true },
+    .{ .id = "gamegear", .name = "Game Gear", .aliases = &.{ "game gear", "gamegear" }, .formats = &.{ ".gg", ".bin" }, .zip = true },
+    .{ .id = "sega32x", .name = "32X", .aliases = &.{ "32x", "sega 32x", "mega drive 32x" }, .formats = &.{ ".32x", ".md", ".smd", ".bin" }, .zip = true },
     .{ .id = "megadrive", .name = "Mega Drive / Genesis", .aliases = &.{ "mega drive", "megadrive", "genesis" }, .formats = &.{ ".md", ".bin", ".gen", ".smd" }, .zip = true },
     .{ .id = "gamecube", .name = "GameCube", .aliases = &.{ "gamecube", "game cube" }, .formats = &.{ ".rvz", ".iso", ".gcm" } },
     .{ .id = "switch", .name = "Nintendo Switch", .aliases = &.{ "nintendo switch", "switch" }, .formats = &.{ ".nsp", ".xci" } },
@@ -174,6 +177,11 @@ test "Console detection prefers the most specific folder" {
     try std.testing.expectEqualStrings("gba", try detect(a, "Nintendo - Game Boy Advance/Example.zip", ""));
     try std.testing.expectEqualStrings("xbox360", try detect(a, "Redump/Microsoft - Xbox 360/Example.zip", ""));
     try std.testing.expectEqualStrings("xbox", try detect(a, "Redump/Microsoft - Xbox/Example.zip", ""));
+    try std.testing.expectEqualStrings("mastersystem", try detect(a, "No-Intro/Sega - Master System - Mark III/Example.zip", ""));
+    try std.testing.expectEqualStrings("gamegear", try detect(a, "No-Intro/Sega - Game Gear/Example.zip", ""));
+    try std.testing.expectEqualStrings("sega32x", try detect(a, "No-Intro/Sega - 32X/Example.zip", ""));
+    try std.testing.expectEqualStrings("sega32x", try detect(a, "Mega Drive 32X/Example.zip", ""));
+    try std.testing.expectEqualStrings("megadrive", try detect(a, "No-Intro/Sega - Mega Drive - Genesis/Example.zip", ""));
     try std.testing.expectEqualStrings("", try detect(a, "Sony - PlayStation 3/Example.zip", "Minerva_Myrient"));
     try std.testing.expectEqualStrings("psx", try detect(a, "Redump/Sony - PlayStation/Example.zip", ""));
     try std.testing.expectEqualStrings("ps2", try detect(a, "Redump/Sony - PlayStation 2/Example.zip", ""));
