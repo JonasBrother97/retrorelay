@@ -29,6 +29,8 @@ def main():
     gba = sha1(info).hexdigest()
     ps2 = "2" * 40
     metadata = "3" * 40
+    vita = "4" * 40
+    vita_game = "No-Intro/Sony - PlayStation Vita (PSN) (Content)/Example (Europe).zip"
     files = {
         ps1: [dict(index=1, name="pack/Example (USA).zip", progress=0, priority=0, size=0),
               dict(index=2, name="pack/Existing.chd", progress=1, priority=1, size=10)],
@@ -36,11 +38,13 @@ def main():
               dict(index=5, name="Unsafe.zip", progress=1, priority=1, size=0)],
         gba: [dict(index=0, name="Example GBA.zip", progress=0, priority=1, size=0)],
         metadata: [],
+        vita: [dict(index=8,name=vita_game,progress=1,priority=1,size=0)],
     }
     torrents = {
         ps1: dict(hash=ps1, name="Sony PlayStation", state="stoppedDL", save_path="/downloads/torrents/ps1"),
         ps2: dict(hash=ps2, name="Sony PlayStation 2", state="uploading", save_path="/downloads/torrents/ps2"),
     }
+    torrents[vita] = dict(hash=vita, name="Minerva_Myrient", state="uploading", save_path="/downloads/torrents/vita")
     mutations = []
 
     class Qbit(BaseHTTPRequestHandler):
@@ -91,6 +95,10 @@ def main():
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         gba_path = root / "downloads/retrorelay" / gba[:12]
+        vita_path = root / "downloads/vita" / vita_game
+        vita_path.parent.mkdir(parents=True)
+        vita_path.write_bytes(b"vita fixture")
+        files[vita][0]["size"] = vita_path.stat().st_size
         for p in [root / "downloads/ps1/pack", root / "downloads/ps2", root / "roms/psx", root / "roms/ps2", root / "generic", gba_path]:
             p.mkdir(parents=True)
         archive = root / "downloads/ps1/pack/Example (USA).zip"
@@ -162,15 +170,27 @@ def main():
             assert results["items"][0]["action"] == "copy"
             assert enqueue(ps1, 1)["ok"] and enqueue(ps2, 4)["ok"] and enqueue(ps2, 5)["ok"]
             assert enqueue(gba, 0, "folder")["ok"]
+            assert req("/api/packs", b"magnet:?xt=urn:btih:" + vita.encode())["hash"] == vita
+            result = req("/api/files?" + urlencode(dict(pack=vita)))
+            assert "PlayStation Vita" in result["pack_name"]
+            assert result["items"][0]["platform"] == "psvita" and result["items"][0]["action"] == "vita_install"
+            try:
+                enqueue(vita, 8)
+            except HTTPError as exc:
+                assert exc.code == 400
+            else:
+                raise AssertionError("PSN Vita ZIP accepted into the playable library")
+            assert enqueue(vita, 8, "folder")["ok"]
 
             def completed():
                 rows = {j["idx"]:j["state"] for j in req("/api/jobs")}
-                return rows == {9:"ready",1:"ready",4:"ready",5:"error",0:"ready"}
+                return rows == {9:"ready",1:"ready",4:"ready",5:"error",0:"ready",8:"ready"}
 
             wait_for(completed)
             assert (root / "roms/psx/Example (USA)/track.bin").read_bytes() == b"disc-fixture"
             assert (root / "roms/ps2/Example II/Example II.iso").read_bytes() == b"fixture-iso"
             assert (root / "generic/gba/Example GBA/Example GBA.zip").is_file()
+            assert (root / "generic/psvita/Example (Europe)/Example (Europe).zip").read_bytes() == vita_path.read_bytes()
             assert not (root / "roms/ps2/Unsafe").exists()
             assert files[ps1][1]["priority"] == 1 and archive.exists()
             assert [event[0] for event in mutations].count("add") == 2
