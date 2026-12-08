@@ -1456,6 +1456,59 @@ fn explain(err: anyerror) []const u8 {
     };
 }
 
+fn baseRegionMatches(a: A, base: []const u8, langs: []const []const u8) bool {
+    const base_regions = media.regionsOf(a, base) catch return true;
+    if (base_regions.len == 0) return true;
+    for (langs) |lang| {
+        const region = media.languageRegion(lang) orelse continue;
+        for (base_regions) |base_region| if (eql(u8, base_region, region)) return true;
+    }
+    return false;
+}
+
+fn languageAllowed(a: A, base: []const u8, candidate: []const u8) bool {
+    const langs = media.languageTagsOf(a, candidate) catch return true;
+    if (langs.len == 0) return true;
+    return baseRegionMatches(a, base, langs);
+}
+
+fn languageSpecific(a: A, base: []const u8, candidate: []const u8) bool {
+    const langs = media.languageTagsOf(a, candidate) catch return false;
+    if (langs.len == 0) return false;
+    return baseRegionMatches(a, base, langs);
+}
+
+fn regionExact(a: A, base: []const u8, candidate: []const u8) bool {
+    const base_regions = media.regionsOf(a, base) catch return false;
+    const candidate_regions = media.regionsOf(a, candidate) catch return false;
+    if (base_regions.len == 0 or base_regions.len != candidate_regions.len) return false;
+    for (base_regions) |base_region| {
+        var found = false;
+        for (candidate_regions) |candidate_region| if (eql(u8, base_region, candidate_region)) {
+            found = true;
+            break;
+        };
+        if (!found) return false;
+    }
+    return true;
+}
+
+fn updateScore(a: A, base: []const u8, candidate: []const u8) i32 {
+    var score: i32 = 0;
+    if (regionExact(a, base, candidate)) score += 2;
+    if (languageSpecific(a, base, candidate)) score += 1;
+    return score;
+}
+
+fn updateBetter(a: A, base: []const u8, candidate: Game, current: Game) bool {
+    const candidate_score = updateScore(a, base, candidate.name);
+    const current_score = updateScore(a, base, current.name);
+    if (candidate_score != current_score) return candidate_score > current_score;
+    const candidate_version = media.updateVersion(candidate.name) orelse 0;
+    const current_version = media.updateVersion(current.name) orelse 0;
+    return candidate_version > current_version;
+}
+
 const ScanResult = struct { checked: usize, added: usize };
 
 fn scanUpdates(a: A, pack: Pack) !ScanResult {
@@ -1499,6 +1552,7 @@ fn scanUpdates(a: A, pack: Pack) !ScanResult {
             installed_title = installed.get(base_key) orelse "";
             if (installed_title.len == 0) continue;
         }
+        var best_update: ?struct { hash: []const u8, game: Game } = null;
         for (scoped) |candidate| {
             if (eql(u8, candidate.name, base.name)) continue;
             if (installed_title.len > 0) {
@@ -1509,7 +1563,12 @@ fn scanUpdates(a: A, pack: Pack) !ScanResult {
             if (eql(u8, candidate_kind, "base")) continue;
             if (!(media.companionOf(a, base.name, candidate.name) catch false)) continue;
             if (!supported(candidate, base_platform)) continue;
-            if (hasNewerUpdate(a, base.name, candidate, scoped)) continue;
+            if (eql(u8, candidate_kind, "update")) {
+                if (!languageAllowed(a, base.name, candidate.name)) continue;
+                if (best_update == null or updateBetter(a, base.name, candidate, best_update.?.game))
+                    best_update = .{ .hash = pack.hash, .game = candidate };
+                continue;
+            }
             if (existing.contains(try std.fmt.allocPrint(a, "{s}:{d}", .{ pack.hash, candidate.index }))) continue;
             _ = try addSpec(a, &specs, &seen, pack.hash, candidate, base_platform, "updates");
         }
@@ -1532,10 +1591,20 @@ fn scanUpdates(a: A, pack: Pack) !ScanResult {
                 if (eql(u8, candidate_kind, "base")) continue;
                 if (!(media.companionOf(a, base.name, candidate.name) catch false)) continue;
                 if (!supported(candidate, other_platform)) continue;
-                if (hasNewerUpdate(a, base.name, candidate, entries)) continue;
+                if (eql(u8, candidate_kind, "update")) {
+                    if (!languageAllowed(a, base.name, candidate.name)) continue;
+                    if (best_update == null or updateBetter(a, base.name, candidate, best_update.?.game))
+                        best_update = .{ .hash = other.hash, .game = candidate };
+                    continue;
+                }
                 if (existing.contains(try std.fmt.allocPrint(a, "{s}:{d}", .{ other.hash, candidate.index }))) continue;
                 _ = try addSpec(a, &specs, &seen, other.hash, candidate, other_platform, "updates");
             }
+        }
+        if (best_update) |best| {
+            const key = try std.fmt.allocPrint(a, "{s}:{d}", .{ best.hash, best.game.index });
+            if (!existing.contains(key) and !seen.contains(key))
+                _ = try addSpec(a, &specs, &seen, best.hash, best.game, base_platform, "updates");
         }
     }
     try putJobs(specs.items);

@@ -57,7 +57,9 @@ def main():
                     dict(index=22, name="pack/Other (USA) [UPD].zip", progress=0, priority=0, size=0)],
         vita_upd: [dict(index=30, name="Vita/Example (Europe) [PATCH] [v1.01] [NoNpDRM].zip", progress=1, priority=1, size=0),
                    dict(index=31, name="Vita/Example (Europe) [DLC-DLC00001].zip", progress=1, priority=1, size=0)],
-        xbox_upd: [dict(index=40, name="Xbox/Example (USA) [Title Update] [v5].zip", progress=1, priority=1, size=0)],
+        xbox_upd: [dict(index=40, name="Xbox/Example (USA) [Title Update] [v5].zip", progress=1, priority=1, size=0),
+                   dict(index=41, name="Xbox/Example (World) (De) [Title Update] [v5].zip", progress=1, priority=1, size=0),
+                   dict(index=42, name="Xbox/Example (World) [Title Update] [v4].zip", progress=1, priority=1, size=0)],
     }
     torrents = {
         ps1: dict(hash=ps1, name="Sony PlayStation", state="stoppedDL", save_path="/downloads/torrents/ps1"),
@@ -156,6 +158,11 @@ def main():
         with zipfile.ZipFile(xbox_zip, "w") as z:
             z.writestr("4D530910/TU_00000005", b"title-update")
         files[xbox_upd][0]["size"] = xbox_zip.stat().st_size
+        for i, (name, title) in enumerate([("Example (World) (De) [Title Update] [v5]", "4D530911"), ("Example (World) [Title Update] [v4]", "4D530912")], start=1):
+            path = xbox_upd_dir / (name + ".zip")
+            with zipfile.ZipFile(path, "w") as z:
+                z.writestr(title + "/TU_00000005", b"other")
+            files[xbox_upd][i]["size"] = path.stat().st_size
         for p in [root / "downloads/ps1/pack", root / "downloads/ps2", root / "roms/psx", root / "roms/ps2", root / "generic", gba_path, root / "saves"]:
             p.mkdir(parents=True)
         archive = root / "downloads/ps1/pack/Example (USA).zip"
@@ -350,7 +357,8 @@ def main():
             assert not (root / "updates/psvita").exists()
             xb = req("/api/packs/updates", json.dumps(dict(hash=xbox360)).encode(), "application/json")
             assert xb["ok"] and xb["added"] == 1
-            wait_for(lambda: any(j["hash"] == xbox_upd and j["state"] == "ready" for j in req("/api/jobs")))
+            assert not any(j["hash"] == xbox_upd and j["idx"] in (41, 42) for j in req("/api/jobs"))
+            wait_for(lambda: any(j["hash"] == xbox_upd and j["idx"] == 40 and j["state"] == "ready" for j in req("/api/jobs")))
             assert (root / "saves/xbox360/0000000000000000/4D530910/000B0000/TU_00000005").read_bytes() == b"title-update"
             assert not (root / "updates/xbox360").exists()
             missing = req("/api/packs/updates", json.dumps(dict(hash=ps1)).encode(), "application/json")

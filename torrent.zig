@@ -70,6 +70,8 @@ pub const platforms = [_]Platform{
     .{ .id = "amigacd32", .name = "Amiga CD32", .aliases = &.{ "cd32", "amiga cd32" }, .formats = &.{ ".chd", ".cue", ".iso", ".bin" } },
     .{ .id = "amigacdtv", .name = "Amiga CDTV", .aliases = &.{ "cdtv", "amiga cdtv" }, .formats = &.{ ".chd", ".cue", ".iso", ".bin" } },
     .{ .id = "xbox360", .name = "Xbox 360", .aliases = &.{ "xbox 360", "xbox360" }, .formats = &.{ ".iso", ".xex", ".xbox360" } },
+    .{ .id = "fbneo", .name = "FBNeo", .aliases = &.{ "fbneo", "fbn", "finalburn neo", "final burn neo", "finalburn" }, .formats = &.{}, .zip = true },
+    .{ .id = "mame", .name = "MAME", .aliases = &.{ "mame", "arcade" }, .formats = &.{}, .zip = true },
     .{ .id = "xbox", .name = "Xbox", .aliases = &.{"xbox"}, .formats = &.{ ".iso", ".squashfs" } },
 };
 
@@ -281,6 +283,48 @@ pub fn sameRegion(a: std.mem.Allocator, base: []const u8, companion: []const u8)
     return false;
 }
 
+fn isRegionName(text: []const u8) bool {
+    for (regions) |region| if (std.ascii.eqlIgnoreCase(region, text)) return true;
+    return false;
+}
+
+pub fn languageTagsOf(a: std.mem.Allocator, name: []const u8) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    var from: usize = 0;
+    while (nextGroup(name, from)) |group| {
+        var parts = std.mem.splitScalar(u8, name[group.start..group.end], ',');
+        while (parts.next()) |part| {
+            const trimmed = std.mem.trim(u8, part, " \t");
+            if (trimmed.len != 2 or !std.ascii.isAlphabetic(trimmed[0]) or !std.ascii.isAlphabetic(trimmed[1])) continue;
+            if (isRegionName(trimmed)) continue;
+            const lower = try std.ascii.allocLowerString(a, trimmed);
+            var seen = false;
+            for (out.items) |prior| if (eql(u8, prior, lower)) {
+                seen = true;
+                break;
+            };
+            if (!seen) try out.append(a, lower);
+        }
+        from = group.next;
+    }
+    return out.items;
+}
+
+pub fn languageRegion(code: []const u8) ?[]const u8 {
+    const table = [_]struct { code: []const u8, region: []const u8 }{
+        .{ .code = "de", .region = "Germany" },     .{ .code = "fr", .region = "France" },
+        .{ .code = "es", .region = "Spain" },       .{ .code = "it", .region = "Italy" },
+        .{ .code = "ja", .region = "Japan" },       .{ .code = "ko", .region = "Korea" },
+        .{ .code = "pt", .region = "Portugal" },    .{ .code = "zh", .region = "China" },
+        .{ .code = "ru", .region = "Russia" },      .{ .code = "pl", .region = "Poland" },
+        .{ .code = "nl", .region = "Netherlands" }, .{ .code = "sv", .region = "Sweden" },
+        .{ .code = "da", .region = "Denmark" },     .{ .code = "no", .region = "Norway" },
+        .{ .code = "fi", .region = "Finland" },     .{ .code = "en", .region = "USA" },
+    };
+    for (table) |entry| if (eql(u8, entry.code, code)) return entry.region;
+    return null;
+}
+
 pub fn fileKind(a: std.mem.Allocator, name: []const u8) ![]const u8 {
     const lower = try std.ascii.allocLowerString(a, name);
     if (std.mem.indexOf(u8, lower, "title update") != null or std.mem.indexOf(u8, lower, "[upd") != null or
@@ -410,6 +454,26 @@ pub fn companionOf(a: std.mem.Allocator, base: []const u8, companion: []const u8
     const comp_title = try baseTitle(a, companion);
     if (base_title.len == 0 or !std.mem.eql(u8, base_title, comp_title)) return false;
     return sameRegion(a, base, companion);
+}
+
+test "Language tags are separated from regions" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const langs = try languageTagsOf(a, "Halo 3 (World) (De) (v3).zip");
+    try std.testing.expectEqual(@as(usize, 1), langs.len);
+    try std.testing.expectEqualStrings("de", langs[0]);
+    try std.testing.expectEqual(@as(usize, 0), (try languageTagsOf(a, "Halo 3 (World) (v3).zip")).len);
+    try std.testing.expectEqual(@as(usize, 0), (try languageTagsOf(a, "Game (UK).zip")).len);
+}
+
+test "Arcade packs detect FBNeo and MAME" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqualStrings("fbneo", try detect(a, "FBNeo/mslug.zip", ""));
+    try std.testing.expectEqualStrings("fbneo", try detect(a, "FinalBurn Neo/mslug.zip", ""));
+    try std.testing.expectEqualStrings("mame", try detect(a, "MAME/mslug.zip", ""));
 }
 
 test "Console detection prefers the most specific folder" {
