@@ -367,7 +367,7 @@ $('pack').addEventListener('change',() => {
   search={...search,pack:$('pack').value,term:$('query').value.trim(),region:''};
   updateRoleButton();
   if ($('pack').value === ALL) {
-    loadedGames=[]; activeJobs=new Map();
+    loadedGames=[]; activeJobs=new Map(); savePath='';
     $('games').replaceChildren();
     $('pack-progress').hidden=true;
     $('prev').disabled=$('next').disabled=true;
