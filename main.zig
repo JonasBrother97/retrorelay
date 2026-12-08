@@ -6,7 +6,7 @@ const eql = std.mem.eql;
 const Pack = struct { hash: []const u8, platform: []const u8, name: []const u8 = "", pending: bool = false, role: []const u8 = "games", configured: bool = false, path: []const u8 = "" };
 const Destination = struct { id: []const u8, label: []const u8, root: []const u8, display: []const u8 = "", flat: bool = false, hidden: bool = false };
 const Torrent = struct { hash: []const u8, save_path: []const u8, state: []const u8, name: []const u8 = "", tags: []const u8 = "", dlspeed: u64 = 0, eta: u64 = 0, num_seeds: u32 = 0, num_leechs: u32 = 0 };
-const Game = struct { index: u32, name: []const u8, progress: f64, priority: u8, size: u64, platform: []const u8 = "", action: []const u8 = "", kind: []const u8 = "" };
+const Game = struct { index: u32, name: []const u8, progress: f64, priority: u8, size: u64, platform: []const u8 = "", action: []const u8 = "", kind: []const u8 = "", imported: bool = false };
 const Selection = struct { file: u32, platform: []const u8 = "" };
 const Batch = struct { pack: []const u8, destination: []const u8 = "batocera", items: []const Selection };
 const JobSpec = struct { hash: []const u8, game: Game, platform: []const u8, destination: []const u8 };
@@ -194,18 +194,68 @@ fn removePublished(a: A, hash: []const u8) !void {
         const name = try col(a, s, 0);
         const platform = try col(a, s, 1);
         const destination = try col(a, s, 2);
-        const target = destinationFor(destination) orelse continue;
-        if (!safeRelative(platform)) continue;
-        const stem = std.fs.path.stem(std.fs.path.basename(name));
-        if (!safeRelative(stem)) continue;
-        const dest = try std.fmt.allocPrintSentinel(a, "{s}/{s}/{s}", .{ target.root, platform, stem }, 0);
-        if (!nested(target.root, dest)) continue;
-        var info: c.struct_stat = undefined;
-        if (c.lstat(dest.ptr, &info) != 0) continue;
-        if ((info.st_mode & c.S_IFMT) != c.S_IFDIR) continue;
-        if (!eql(u8, try real(a, dest), dest)) continue;
-        try removeTree(a, dest);
+        try removeOutput(a, name, platform, destination);
     }
+}
+
+fn removeOutput(a: A, name: []const u8, platform: []const u8, destination: []const u8) !void {
+    const target = destinationFor(destination) orelse return;
+    if (!safeRelative(platform)) return;
+    var info: c.struct_stat = undefined;
+    if (target.flat) {
+        const base = std.fs.path.basename(name);
+        if (!safeRelative(base)) return;
+        const path = try std.fmt.allocPrintSentinel(a, "{s}/{s}/{s}", .{ target.root, platform, base }, 0);
+        if (!nested(target.root, path)) return;
+        if (c.lstat(path.ptr, &info) != 0) return;
+        if ((info.st_mode & c.S_IFMT) == c.S_IFDIR) return;
+        if (c.unlink(path.ptr) != 0) return error.DeleteFailed;
+        return;
+    }
+    const stem = std.fs.path.stem(std.fs.path.basename(name));
+    if (!safeRelative(stem)) return;
+    const path = try std.fmt.allocPrintSentinel(a, "{s}/{s}/{s}", .{ target.root, platform, stem }, 0);
+    if (!nested(target.root, path)) return;
+    if (c.lstat(path.ptr, &info) != 0) return;
+    if ((info.st_mode & c.S_IFMT) != c.S_IFDIR) return;
+    if (!eql(u8, try real(a, path), path)) return;
+    try removeTree(a, path);
+}
+
+fn removeGame(a: A, hash: []const u8, idx: u32) !void {
+    const db = try openDb();
+    defer _ = c.sqlite3_close(db);
+    const s = try statement(db, "SELECT name,platform,destination,state FROM jobs WHERE hash=? AND idx=?");
+    bind(s, 1, hash);
+    _ = c.sqlite3_bind_int64(s, 2, idx);
+    var active = false;
+    var found = false;
+    while (true) {
+        const result = c.sqlite3_step(s);
+        if (result == c.SQLITE_DONE) break;
+        if (result != c.SQLITE_ROW) {
+            _ = c.sqlite3_finalize(s);
+            return error.Database;
+        }
+        found = true;
+        const state = try col(a, s, 3);
+        if (!eql(u8, state, "ready")) {
+            if (eql(u8, state, "queued") or eql(u8, state, "downloading") or eql(u8, state, "preparing")) active = true;
+            continue;
+        }
+        const name = try col(a, s, 0);
+        const platform = try col(a, s, 1);
+        const destination = try col(a, s, 2);
+        try removeOutput(a, name, platform, destination);
+    }
+    _ = c.sqlite3_finalize(s);
+    if (active) return error.ActiveJob;
+    if (!found) return error.NotImported;
+    const d = try statement(db, "DELETE FROM jobs WHERE hash=? AND idx=?");
+    defer _ = c.sqlite3_finalize(d);
+    bind(d, 1, hash);
+    _ = c.sqlite3_bind_int64(d, 2, idx);
+    if (c.sqlite3_step(d) != c.SQLITE_DONE) return error.Database;
 }
 
 fn removeJobs(hash: []const u8) !void {
@@ -1056,7 +1106,7 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
     }
     const upload: *Upload = @ptrCast(@alignCast(context.*.?));
     if (upload_size.* != 0) {
-        const limit: usize = if (eql(u8, path, "/api/packs")) 32 * 1024 * 1024 else if (eql(u8, path, "/api/jobs") or eql(u8, path, "/api/packs/rename") or eql(u8, path, "/api/packs/remove") or eql(u8, path, "/api/packs/role") or eql(u8, path, "/api/packs/platform") or eql(u8, path, "/api/packs/path")) 128 * 1024 else 0;
+        const limit: usize = if (eql(u8, path, "/api/packs")) 32 * 1024 * 1024 else if (eql(u8, path, "/api/jobs") or eql(u8, path, "/api/packs/rename") or eql(u8, path, "/api/packs/remove") or eql(u8, path, "/api/packs/role") or eql(u8, path, "/api/packs/platform") or eql(u8, path, "/api/packs/path") or eql(u8, path, "/api/games/remove") or eql(u8, path, "/api/packs/updates")) 128 * 1024 else 0;
         if (!post or !sameOrigin(conn) or upload_size.* > limit or upload.bytes.items.len > limit - upload_size.*) {
             upload.rejected = true;
         } else if (!upload.rejected) {
@@ -1180,6 +1230,82 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         savePack(pack) catch return fail(a, conn, 500, "Não consegui salvar o papel do pack.");
         return sendJson(a, conn, 200, .{ .ok = true, .role = body.role });
     }
+    if (post and eql(u8, path, "/api/packs/updates")) {
+        const Request = struct { hash: []const u8 = "" };
+        const body = jsonParse(Request, a, upload.bytes.items) catch return fail(a, conn, 400, "Pedido de updates inválido.");
+        if (!media.validHash(body.hash)) return fail(a, conn, 400, "Pack inválido.");
+        const pack = (packFor(a, body.hash) catch return fail(a, conn, 500, "Banco de packs indisponível.")) orelse return fail(a, conn, 404, "Pack não configurado.");
+        if (eql(u8, pack.role, "companions")) return fail(a, conn, 400, "Use um pack de jogos para procurar updates/DLC.");
+        if (destinationFor("updates") == null) return fail(a, conn, 400, "Configure UPDATES_DIR para baixar updates/DLC.");
+        const all = files(a, pack.hash) catch return fail(a, conn, 502, "qBittorrent indisponível.");
+        const scoped = scopedFiles(a, all, pack.path) catch return c.MHD_NO;
+        var existing = std.StringHashMap(void).init(a);
+        {
+            const db = openDb() catch return c.MHD_NO;
+            defer _ = c.sqlite3_close(db);
+            const q = statement(db, "SELECT hash,idx FROM jobs WHERE destination='updates' AND state IN ('queued','downloading','preparing','ready')") catch return c.MHD_NO;
+            defer _ = c.sqlite3_finalize(q);
+            while (c.sqlite3_step(q) == c.SQLITE_ROW) {
+                const key = std.fmt.allocPrint(a, "{s}:{d}", .{ c.sqlite3_column_text(q, 0)[0..@intCast(c.sqlite3_column_bytes(q, 0))], c.sqlite3_column_int64(q, 1) }) catch return c.MHD_NO;
+                existing.put(key, {}) catch return c.MHD_NO;
+            }
+        }
+        var catalog = std.StringHashMap([]const Game).init(a);
+        const packs = packsAt(a) catch return c.MHD_NO;
+        var specs: std.ArrayList(JobSpec) = .empty;
+        var seen = std.StringHashMap(void).init(a);
+        var checked: usize = 0;
+        for (scoped) |base| {
+            const base_kind = media.fileKind(a, base.name) catch continue;
+            if (!eql(u8, base_kind, "base") or base.progress < 1) continue;
+            const base_platform = if (pack.platform.len > 0) pack.platform else (media.detect(a, base.name, pack.name) catch "");
+            if (media.platform(base_platform) == null) continue;
+            checked += 1;
+            for (scoped) |candidate| {
+                if (eql(u8, candidate.name, base.name)) continue;
+                const candidate_kind = media.fileKind(a, candidate.name) catch continue;
+                if (eql(u8, candidate_kind, "base")) continue;
+                if (!(media.companionOf(a, base.name, candidate.name) catch false)) continue;
+                if (!supported(candidate, base_platform)) continue;
+                if (hasNewerUpdate(a, base.name, candidate, scoped)) continue;
+                if (existing.contains(std.fmt.allocPrint(a, "{s}:{d}", .{ pack.hash, candidate.index }) catch return c.MHD_NO)) continue;
+                _ = addSpec(a, &specs, &seen, pack.hash, candidate, base_platform, "updates") catch return c.MHD_NO;
+            }
+            for (packs) |other| {
+                if (!eql(u8, other.role, "companions") or other.pending or eql(u8, other.hash, pack.hash)) continue;
+                const other_platform = if (other.platform.len > 0) other.platform else base_platform;
+                if (!eql(u8, other_platform, base_platform)) continue;
+                const entries = catalog.get(other.hash) orelse blk: {
+                    const list = files(a, other.hash) catch continue;
+                    const list_scoped = scopedFiles(a, list, other.path) catch list;
+                    catalog.put(other.hash, list_scoped) catch return c.MHD_NO;
+                    break :blk list_scoped;
+                };
+                for (entries) |candidate| {
+                    const candidate_kind = media.fileKind(a, candidate.name) catch continue;
+                    if (eql(u8, candidate_kind, "base")) continue;
+                    if (!(media.companionOf(a, base.name, candidate.name) catch false)) continue;
+                    if (!supported(candidate, other_platform)) continue;
+                    if (hasNewerUpdate(a, base.name, candidate, entries)) continue;
+                    if (existing.contains(std.fmt.allocPrint(a, "{s}:{d}", .{ other.hash, candidate.index }) catch return c.MHD_NO)) continue;
+                    _ = addSpec(a, &specs, &seen, other.hash, candidate, other_platform, "updates") catch return c.MHD_NO;
+                }
+            }
+        }
+        putJobs(specs.items) catch return fail(a, conn, 500, "Não consegui registrar os updates.");
+        return sendJson(a, conn, 200, .{ .ok = true, .checked = checked, .added = specs.items.len });
+    }
+    if (post and eql(u8, path, "/api/games/remove")) {
+        const Request = struct { hash: []const u8 = "", idx: u32 = 0 };
+        const body = jsonParse(Request, a, upload.bytes.items) catch return fail(a, conn, 400, "Pedido de remoção inválido.");
+        if (!media.validHash(body.hash)) return fail(a, conn, 400, "Pack inválido.");
+        removeGame(a, body.hash, body.idx) catch |err| switch (err) {
+            error.ActiveJob => return fail(a, conn, 409, "O jogo ainda está na fila de importação."),
+            error.NotImported => return fail(a, conn, 404, "Jogo não importado."),
+            else => return fail(a, conn, 500, "Não consegui remover o jogo."),
+        };
+        return sendJson(a, conn, 200, .{ .ok = true });
+    }
     if (post and eql(u8, path, "/api/packs/remove")) {
         const Request = struct { hash: []const u8 = "", mode: []const u8 = "list", delete_published: bool = false };
         const body = jsonParse(Request, a, upload.bytes.items) catch return fail(a, conn, 400, "Pedido de remoção inválido.");
@@ -1261,6 +1387,15 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
             active_map.put(job.idx, job.state) catch return c.MHD_NO;
             active_list.append(a, .{ .index = job.idx, .state = job.state }) catch return c.MHD_NO;
         };
+        var imported = std.AutoHashMap(u32, void).init(a);
+        {
+            const db = openDb() catch return c.MHD_NO;
+            defer _ = c.sqlite3_close(db);
+            const q = statement(db, "SELECT idx FROM jobs WHERE hash=? AND state='ready'") catch return c.MHD_NO;
+            defer _ = c.sqlite3_finalize(q);
+            bind(q, 1, hash);
+            while (c.sqlite3_step(q) == c.SQLITE_ROW) imported.put(@intCast(c.sqlite3_column_int64(q, 0)), {}) catch return c.MHD_NO;
+        }
         var out: std.ArrayList(Game) = .empty;
         var downloaded: std.ArrayList(Game) = .empty;
         var downloaded_count: usize = 0;
@@ -1279,8 +1414,11 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
             const lower = std.ascii.allocLowerString(a, leaf) catch return c.MHD_NO;
             if (std.mem.indexOf(u8, lower, needle) == null) continue;
             if (!media.hasRegion(leaf, region)) continue;
-            if (total >= offset and out.items.len < 35)
-                out.append(a, displayGame(a, game, identified) catch return c.MHD_NO) catch return c.MHD_NO;
+            if (total >= offset and out.items.len < 35) {
+                var view = displayGame(a, game, identified) catch return c.MHD_NO;
+                view.imported = imported.contains(game.index);
+                out.append(a, view) catch return c.MHD_NO;
+            }
             total += 1;
         }
         const live = jsonParse([]Torrent, a, qbit(a, "info", null) catch "") catch &.{};

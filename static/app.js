@@ -91,7 +91,7 @@ function renderGames(items, active) {
     }
     const caption = () => {
       detail.textContent = [bytes(game.size), game.progress > 0 ? percent(game.progress) : '',
-        ...metadata(game.name), game.kind === 'update' ? 'Update' : game.kind === 'dlc' ? 'DLC' : '', game.priority > 0 ? 'Marcado no qBittorrent' : '', activeState ? 'Importação: ' + (stateNames[activeState] || activeState) : '', actionFor(game,platformValue())].filter(Boolean).join(' · ');
+        ...metadata(game.name), game.kind === 'update' ? 'Update' : game.kind === 'dlc' ? 'DLC' : '', game.imported ? 'Importado' : '', game.priority > 0 ? 'Marcado no qBittorrent' : '', activeState ? 'Importação: ' + (stateNames[activeState] || activeState) : '', actionFor(game,platformValue())].filter(Boolean).join(' · ');
     };
     const change = () => {
       if (box.checked) {
@@ -108,6 +108,21 @@ function renderGames(items, active) {
     box.addEventListener('change',change);
     if (!game.platform) control.addEventListener('change',change);
     card.append(label,control);
+    if (game.imported) {
+      const remove = element('button','Remover','danger');
+      remove.title = 'Remover o jogo publicado no Batocera; o torrent e o download continuam no qBittorrent';
+      remove.addEventListener('click',async () => {
+        if (!confirm(`Remover "${game.name}" do Batocera? O torrent e o arquivo baixado continuam no qBittorrent.`)) return;
+        remove.disabled = true;
+        try {
+          await api('/api/games/remove',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':'application/json'},body:JSON.stringify({hash:active.pack,idx:game.index})});
+          $('status').textContent='Jogo removido do Batocera.';
+          await list();
+          await refreshJobs();
+        } catch (error) { $('status').textContent=error.message; remove.disabled=false; }
+      });
+      card.append(remove);
+    }
     $('games').append(card);
   }
   updateSelection();
@@ -222,6 +237,7 @@ function updateRoleButton() {
   const configured = !!packConfigured.get(hash);
   $('toggle-role').textContent = role === 'companions' ? 'Marcar como jogos' : 'Marcar como updates/DLC';
   $('toggle-role').disabled = configured;
+  $('download-updates').disabled = role === 'companions';
   $('pack-console').value = packPlatforms.get(hash) || '';
   $('pack-console').disabled = configured;
   $('pack-path').value = packPaths.get(hash) || '';
@@ -327,6 +343,23 @@ $('pack').addEventListener('change',() => {
   search={...search,pack:$('pack').value,term:$('query').value.trim(),region:''};
   updateRoleButton();
   list();
+});
+$('download-updates').addEventListener('click',async () => {
+  const hash=$('pack').value;
+  if (!hash) return;
+  $('download-updates').disabled=true;
+  $('status').textContent='Validando updates/DLC faltantes…';
+  try {
+    const result=await api('/api/packs/updates',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':'application/json'},body:JSON.stringify({hash})});
+    $('status').textContent = result.added ? result.added + ' update/DLC adicionado(s) à fila.' : 'Nada faltando (' + result.checked + ' jogo(s) verificado(s)).';
+    await refreshJobs();
+  } catch (error) { $('status').textContent=error.message; }
+  finally { $('download-updates').disabled = packRoles.get(hash) === 'companions'; }
+});
+$('clear-selection').addEventListener('click',() => {
+  for (const [key,item] of [...selected]) if (item.pack === search.pack) { selected.delete(key); ignored.add(key); }
+  renderGames(loadedGames,search);
+  updateSelection();
 });
 $('apply-path').addEventListener('click',async () => {
   const hash=$('pack').value;

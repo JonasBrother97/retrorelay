@@ -302,6 +302,13 @@ def main():
             assert (root / "updates/psx/Example (USA) [UPD].zip").read_bytes() == b"update"
             assert (root / "updates/psx/Example (USA) [DLC].zip").read_bytes() == b"dlc"
             assert not (root / "updates/psx/Other (USA) [UPD].zip").exists()
+            assert req("/api/games/remove", json.dumps(dict(hash=ps2, idx=4)).encode(), "application/json")["ok"]
+            assert not (root / "roms/ps2/Example II").exists()
+            assert not any(j["hash"] == ps2 and j["idx"] == 4 for j in req("/api/jobs"))
+            assert req("/api/games/remove", json.dumps(dict(hash=companion, idx=21)).encode(), "application/json")["ok"]
+            assert not (root / "updates/psx/Example (USA) [DLC].zip").exists()
+            missing = req("/api/packs/updates", json.dumps(dict(hash=ps1)).encode(), "application/json")
+            assert missing["ok"] and missing["added"] == 1
             assert (root / "roms/saturn/Example (USA)/Disc.cue").is_file()
             assert (root / "roms/saturn/Example (USA)/Disc.bin").read_bytes() == b"saturn-fixture"
             assert enqueue(slow, 12)["ok"]
@@ -310,6 +317,12 @@ def main():
             assert active["active_count"] == 1
             assert [g["index"] for g in active["items"]] == [12]
             assert {j["index"] for j in active["active"]} == {12}
+            try:
+                req("/api/games/remove", json.dumps(dict(hash=slow, idx=12)).encode(), "application/json")
+            except HTTPError as exc:
+                assert exc.code == 409
+            else:
+                raise AssertionError("removed a game with an active import")
             try:
                 req("/api/packs/platform", json.dumps(dict(hash=ps1, platform="ps3")).encode(), "application/json")
             except HTTPError as exc:

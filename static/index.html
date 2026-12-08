@@ -17,7 +17,7 @@
 <label>Jogo<input id="query" type="search" placeholder="Ex.: God of War" maxlength="200"></label>
 <label>Região<select id="region"><option value="">Todas</option></select></label>
 <button type="submit">Buscar</button></form>
-<div class="pack-actions"><button id="rename-pack" type="button">Renomear pack</button><button id="remove-pack" type="button">Remover pack</button><button id="toggle-role" type="button">Marcar como updates/DLC</button></div>
+<div class="pack-actions"><button id="rename-pack" type="button">Renomear pack</button><button id="remove-pack" type="button">Remover pack</button><button id="toggle-role" type="button">Marcar como updates/DLC</button><button id="download-updates" type="button">Baixar updates/DLC faltantes</button></div>
 <label class="companion-toggle"><input type="checkbox" id="show-companions"> Mostrar packs de updates/DLC</label>
 <label class="pack-console">Console do pack<select id="pack-console"><option value="">Automático</option></select></label>
 <div class="pack-content-row"><label>Conteúdo do pack<input id="pack-path" list="pack-paths" placeholder="Raiz do torrent"><datalist id="pack-paths"></datalist></label><button id="apply-path" type="button">Aplicar</button></div>
@@ -31,7 +31,7 @@
 <p id="status" role="status"></p><progress id="pack-progress" hidden></progress>
 <div id="games"></div>
 <nav id="pagination" aria-label="Páginas"><button id="prev" type="button">Anterior</button><button id="next" type="button">Próxima</button></nav>
-<div class="selection"><span id="count"></span><button class="action" id="send" type="button" disabled>Baixar e preparar seleção</button></div>
+<div class="selection"><span id="count"></span><div class="selection-buttons"><button id="clear-selection" type="button">Limpar seleção</button><button class="action" id="send" type="button" disabled>Baixar e preparar seleção</button></div></div>
 </section>
 <section id="queue" aria-labelledby="queue-title"><h2 id="queue-title">Fila de importação</h2><p id="queue-status" role="status"></p><div id="jobs"></div></section>
 </main>
