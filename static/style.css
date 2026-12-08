@@ -43,3 +43,6 @@ form button,.action{background:var(--accent);color:#201913;border-color:transpar
 .pick input{width:20px;min-height:20px;accent-color:var(--accent)}
 .console{max-width:180px}
 .row .pick{flex:1}
+
+.filters{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.filters [aria-pressed=true]{border-color:var(--accent);color:var(--accent)}

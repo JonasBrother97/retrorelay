@@ -7,6 +7,9 @@ const Pack = struct { hash: []const u8, platform: []const u8, name: []const u8, 
 const Destination = struct { id: []const u8, label: []const u8, root: []const u8, display: []const u8 = "" };
 const Torrent = struct { hash: []const u8, save_path: []const u8, state: []const u8, name: []const u8 = "", tags: []const u8 = "" };
 const Game = struct { index: u32, name: []const u8, progress: f64, priority: u8, size: u64, platform: []const u8 = "", action: []const u8 = "" };
+const Selection = struct { file: u32, platform: []const u8 = "" };
+const Batch = struct { pack: []const u8, destination: []const u8 = "batocera", items: []const Selection };
+const Planned = struct { game: Game, platform: []const u8 };
 const Job = struct { hash: []const u8, idx: u32, name: []const u8, state: []const u8, progress: f64, detail: []const u8, platform: []const u8, destination: []const u8 };
 const Config = struct {
     packs: []const Pack,
@@ -286,6 +289,14 @@ fn supported(game: Game, platform: []const u8) bool {
     return false;
 }
 
+fn displayGame(a: A, game: Game, pack: Pack) !Game {
+    var view = game;
+    view.name = std.fs.path.basename(game.name);
+    view.platform = if (pack.platform.len > 0) pack.platform else try media.detect(a, game.name, pack.name);
+    view.action = if (view.platform.len == 0) "" else if (needsVitaInstall(view.platform, game.name)) "vita_install" else if (direct(game.name, view.platform)) "copy" else "extract";
+    return view;
+}
+
 fn openDb() !*c.sqlite3 {
     var db: ?*c.sqlite3 = null;
     if (c.sqlite3_open(cfg.db.ptr, &db) != c.SQLITE_OK) {
@@ -334,17 +345,22 @@ fn jobs(a: A, active: bool) ![]Job {
     }
     return out.items;
 }
-fn putJob(hash: []const u8, game: Game, platform: []const u8, destination: []const u8) !void {
+fn putJobs(hash: []const u8, items: []const Planned, destination: []const u8) !void {
     const db = try openDb();
     defer _ = c.sqlite3_close(db);
+    if (c.sqlite3_exec(db, "BEGIN IMMEDIATE", null, null, null) != c.SQLITE_OK) return error.Database;
+    errdefer _ = c.sqlite3_exec(db, "ROLLBACK", null, null, null);
     const s = try statement(db, "INSERT INTO jobs VALUES(?,?,?,'queued',0,'',?,?) ON CONFLICT(hash,idx,destination) DO UPDATE SET state='queued',detail='',platform=excluded.platform WHERE jobs.state='error' AND jobs.name=excluded.name");
     defer _ = c.sqlite3_finalize(s);
-    bind(s, 1, hash);
-    _ = c.sqlite3_bind_int64(s, 2, game.index);
-    bind(s, 3, game.name);
-    bind(s, 4, platform);
-    bind(s, 5, destination);
-    if (c.sqlite3_step(s) != c.SQLITE_DONE) return error.Database;
+    for (items) |item| {
+        bind(s, 1, hash);
+        _ = c.sqlite3_bind_int64(s, 2, item.game.index);
+        bind(s, 3, item.game.name);
+        bind(s, 4, item.platform);
+        bind(s, 5, destination);
+        if (c.sqlite3_step(s) != c.SQLITE_DONE or c.sqlite3_reset(s) != c.SQLITE_OK) return error.Database;
+    }
+    if (c.sqlite3_exec(db, "COMMIT", null, null, null) != c.SQLITE_OK) return error.Database;
 }
 fn update(job: Job, state: []const u8, progress: f64, detail: []const u8) void {
     const db = openDb() catch return;
@@ -697,7 +713,8 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
     }
     const upload: *Upload = @ptrCast(@alignCast(context.*.?));
     if (upload_size.* != 0) {
-        if (!post or !eql(u8, path, "/api/packs") or !sameOrigin(conn) or upload_size.* > 32 * 1024 * 1024 - upload.bytes.items.len) {
+        const limit: usize = if (eql(u8, path, "/api/packs")) 32 * 1024 * 1024 else if (eql(u8, path, "/api/jobs")) 128 * 1024 else 0;
+        if (!post or !sameOrigin(conn) or upload_size.* > limit or upload.bytes.items.len > limit - upload_size.*) {
             upload.rejected = true;
         } else if (!upload.rejected) {
             upload.bytes.appendSlice(std.heap.page_allocator, data[0..upload_size.*]) catch return c.MHD_NO;
@@ -745,20 +762,25 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         const all = files(a, hash) catch return fail(a, conn, 502, "Não consegui listar o pack no qBittorrent.");
         const identified = identifyPack(a, pack, all) catch return c.MHD_NO;
         const needle = std.ascii.allocLowerString(a, term) catch return c.MHD_NO;
+        const only_downloaded = eql(u8, parameter(conn, "status"), "downloaded");
+        const sync = eql(u8, parameter(conn, "sync"), "1");
         var out: std.ArrayList(Game) = .empty;
+        var downloaded: std.ArrayList(Game) = .empty;
+        var downloaded_count: usize = 0;
         var total: usize = 0;
         for (all) |game| {
             if (!supported(game, "")) continue;
+            const complete = game.priority > 0 and game.progress >= 1;
+            if (complete) {
+                downloaded_count += 1;
+                if (sync) downloaded.append(a, displayGame(a, game, identified) catch return c.MHD_NO) catch return c.MHD_NO;
+            }
+            if (only_downloaded and !complete) continue;
             const leaf = std.fs.path.basename(game.name);
             const lower = std.ascii.allocLowerString(a, leaf) catch return c.MHD_NO;
             if (std.mem.indexOf(u8, lower, needle) == null) continue;
-            if (total >= offset and out.items.len < 35) {
-                var view = game;
-                view.name = leaf;
-                view.platform = if (identified.platform.len > 0) identified.platform else media.detect(a, game.name, pack.name) catch return c.MHD_NO;
-                view.action = if (view.platform.len == 0) "" else if (needsVitaInstall(view.platform, game.name)) "vita_install" else if (direct(game.name, view.platform)) "copy" else "extract";
-                out.append(a, view) catch return c.MHD_NO;
-            }
+            if (total >= offset and out.items.len < 35)
+                out.append(a, displayGame(a, game, identified) catch return c.MHD_NO) catch return c.MHD_NO;
             total += 1;
         }
         const live = jsonParse([]Torrent, a, qbit(a, "info", null) catch "") catch &.{};
@@ -767,29 +789,32 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
             save_path = t.save_path;
             break;
         };
-        return sendJson(a, conn, 200, .{ .items = out.items, .total = total, .next = if (offset + out.items.len < total) offset + out.items.len else null, .save_path = save_path, .pack_name = identified.name, .pending = false });
+        return sendJson(a, conn, 200, .{ .items = out.items, .total = total, .next = if (offset + out.items.len < total) offset + out.items.len else null, .save_path = save_path, .pack_name = identified.name, .downloaded_count = downloaded_count, .downloaded = if (sync) downloaded.items else null, .pending = false });
     }
     if (post and eql(u8, path, "/api/jobs")) {
-        const hash = parameter(conn, "pack");
-        const pack = (packFor(a, hash) catch return fail(a, conn, 500, "Banco de packs indisponível.")) orelse return fail(a, conn, 404, "Pack não configurado.");
+        const batch: Batch = if (upload.bytes.items.len > 0)
+            jsonParse(Batch, a, upload.bytes.items) catch return fail(a, conn, 400, "Seleção inválida.")
+        else
+            .{ .pack = parameter(conn, "pack"), .destination = parameter(conn, "destination"), .items = &.{.{ .file = std.fmt.parseInt(u32, parameter(conn, "file"), 10) catch return fail(a, conn, 400, "Arquivo inválido."), .platform = parameter(conn, "platform") }} };
+        if (batch.items.len == 0 or batch.items.len > 2000) return fail(a, conn, 400, "Selecione de 1 a 2.000 jogos por vez.");
+        const pack = (packFor(a, batch.pack) catch return fail(a, conn, 500, "Banco de packs indisponível.")) orelse return fail(a, conn, 404, "Pack não configurado.");
         if (pack.pending) return fail(a, conn, 409, "Aguarde o qBittorrent preparar o pack.");
-        const id = std.fmt.parseInt(u32, parameter(conn, "file"), 10) catch return fail(a, conn, 400, "Arquivo inválido.");
-        const chosen = parameter(conn, "destination");
-        const destination = destinationFor(if (chosen.len == 0) "batocera" else chosen) orelse return fail(a, conn, 400, "Destino inválido.");
-        const all = files(a, hash) catch return fail(a, conn, 502, "qBittorrent indisponível.");
-        for (all) |game| {
-            if (game.index != id) continue;
-            const sent = parameter(conn, "platform");
+        const destination = destinationFor(if (batch.destination.len == 0) "batocera" else batch.destination) orelse return fail(a, conn, 400, "Destino inválido.");
+        const all = files(a, batch.pack) catch return fail(a, conn, 502, "qBittorrent indisponível.");
+        var index = std.AutoHashMap(u32, Game).init(a);
+        for (all) |game| index.put(game.index, game) catch return c.MHD_NO;
+        var planned: std.ArrayList(Planned) = .empty;
+        for (batch.items) |item| {
+            const game = index.get(item.file) orelse return fail(a, conn, 404, "Arquivo não encontrado no pack.");
             const detected = if (pack.platform.len > 0) pack.platform else media.detect(a, game.name, pack.name) catch return c.MHD_NO;
-            const selected = if (sent.len > 0) sent else detected;
-            if (media.platform(selected) == null) return fail(a, conn, 400, "Escolha o console para este jogo.");
-            if (!supported(game, selected)) return fail(a, conn, 400, "Formato incompatível com o console.");
-            if (eql(u8, destination.id, "batocera") and needsVitaInstall(selected, game.name))
-                return fail(a, conn, 400, "Este ZIP de Vita precisa passar pelo Vita3K. Escolha a pasta genérica.");
-            putJob(hash, game, selected, destination.id) catch return fail(a, conn, 500, "Não consegui registrar a tarefa.");
-            return sendJson(a, conn, 202, .{ .ok = true });
+            const selected_platform = if (item.platform.len > 0) item.platform else detected;
+            if (media.platform(selected_platform) == null) return fail(a, conn, 400, "Escolha o console para cada jogo.");
+            if (!supported(game, selected_platform)) return fail(a, conn, 400, "Formato incompatível com o console.");
+            if (eql(u8, destination.id, "batocera") and needsVitaInstall(selected_platform, game.name)) return fail(a, conn, 400, "Os ZIPs de Vita precisam passar pelo Vita3K. Escolha a pasta genérica.");
+            planned.append(a, .{ .game = game, .platform = selected_platform }) catch return c.MHD_NO;
         }
-        return fail(a, conn, 404, "Arquivo não encontrado no pack.");
+        putJobs(batch.pack, planned.items, destination.id) catch return fail(a, conn, 500, "Não consegui registrar as tarefas.");
+        return sendJson(a, conn, 202, .{ .ok = true, .count = planned.items.len });
     }
     return fail(a, conn, 404, "Página não encontrada.");
 }

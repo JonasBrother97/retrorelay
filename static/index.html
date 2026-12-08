@@ -16,6 +16,11 @@
 <form id="search-form"><label>Pack<select id="pack" required></select></label>
 <label>Jogo<input id="query" type="search" placeholder="Ex.: God of War" maxlength="200"></label><button type="submit">Buscar</button></form>
 <div class="destination"><label>Onde vou jogar<select id="destination"></select></label><p id="paths" class="meta"></p></div>
+<div class="filters" aria-label="Filtro dos jogos">
+<button id="all-games" type="button" aria-pressed="true">Todos</button>
+<button id="downloaded-games" type="button" aria-pressed="false">Baixados</button>
+<button id="reload-pack" type="button">Atualizar do qBittorrent</button>
+</div>
 <p id="status" role="status"></p>
 <div id="games"></div>
 <nav id="pagination" aria-label="Páginas"><button id="prev" type="button">Anterior</button><button id="next" type="button">Próxima</button></nav>

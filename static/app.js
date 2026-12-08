@@ -2,8 +2,10 @@
 const $ = id => document.getElementById(id);
 const stateNames = {queued:'Na fila', downloading:'Baixando', preparing:'Preparando', ready:'Pronto', error:'Erro'};
 const selected = new Map();
+const ignored = new Set();
+const synced = new Set();
 let offset = 0, nextOffset = null, searchId = 0, metadataTimer;
-let search = {pack:'', term:''};
+let search = {pack:'', term:'', status:''};
 let options, loadedGames = [], savePath = '';
 const bytes = value => new Intl.NumberFormat('pt-BR', {maximumFractionDigits:2})
   .format(value / (value < 1024 ** 3 ? 1024 ** 2 : 1024 ** 3)) + (value < 1024 ** 3 ? ' MiB' : ' GiB');
@@ -78,8 +80,13 @@ function renderGames(items, active) {
         ...metadata(game.name), game.priority > 0 ? 'Marcado no qBittorrent' : '', actionFor(game,consoleSelect.value)].filter(Boolean).join(' · ');
     };
     const change = () => {
-      if (box.checked) selected.set(k,{pack:active.pack,index:game.index,name:game.name,size:game.size,platform:consoleSelect.value});
-      else selected.delete(k);
+      if (box.checked) {
+        ignored.delete(k);
+        selected.set(k,{pack:active.pack,index:game.index,name:game.name,size:game.size,platform:consoleSelect.value});
+      } else {
+        ignored.add(k);
+        selected.delete(k);
+      }
       caption();
       updateSelection();
     };
@@ -92,15 +99,31 @@ function renderGames(items, active) {
   updateSelection();
 }
 
-async function list(page = 0) {
+function syncCompleted(pack, games) {
+  const seen = new Set(games.map(game => keyOf(pack,game.index)));
+  for (const [key,item] of selected) {
+    if (item.pack === pack && item.automatic && !seen.has(key)) selected.delete(key);
+  }
+  for (const game of games) {
+    const key = keyOf(pack,game.index);
+    if (!selected.has(key) && !ignored.has(key)) {
+      selected.set(key,{pack,index:game.index,name:game.name,size:game.size,platform:game.platform,automatic:true});
+    }
+  }
+  synced.add(pack);
+}
+
+async function list(page = 0, forceSync = false) {
   clearTimeout(metadataTimer);
   const id = ++searchId;
   const active = {...search};
   if (!active.pack) return;
   $('prev').disabled = $('next').disabled = true;
-  $('status').textContent = 'Buscando no pack…';
+  $('status').textContent = 'Consultando o qBittorrent…';
+  $('all-games').setAttribute('aria-pressed',String(active.status === ''));
+  $('downloaded-games').setAttribute('aria-pressed',String(active.status === 'downloaded'));
   try {
-    const data = await api('/api/files?' + new URLSearchParams({pack:active.pack,q:active.term,offset:page}));
+    const data = await api('/api/files?' + new URLSearchParams({pack:active.pack,q:active.term,offset:page,status:active.status,sync:forceSync || !synced.has(active.pack) || active.status === 'downloaded' ? '1' : '0'}));
     if (id !== searchId) return;
     if (data.pending) {
       $('games').replaceChildren(); savePath = '';
@@ -112,6 +135,8 @@ async function list(page = 0) {
       }, 6000);
       return;
     }
+    if (data.downloaded) syncCompleted(active.pack,data.downloaded);
+    $('downloaded-games').textContent = `Baixados (${data.downloaded_count})`;
     const packOption = [...$('pack').options].find(option => option.value === active.pack);
     if (packOption && data.pack_name) packOption.text = data.pack_name;
     offset = page; nextOffset = data.next; loadedGames = data.items; savePath = data.save_path;
@@ -165,7 +190,7 @@ async function addTorrent(body, type) {
     const pack = await api('/api/packs',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':type},body});
     await loadPacks(pack.hash);
     $('query').value=''; $('torrent-link').value=''; $('torrent-file').value='';
-    search = {pack:pack.hash,term:''};
+    search = {pack:pack.hash,term:'',status:''};
     $('add-status').textContent = 'Pack adicionado à lista.';
     await list();
   } catch (error) { $('add-status').textContent=error.message; }
@@ -181,28 +206,35 @@ $('torrent-file').addEventListener('change',() => {
 });
 $('search-form').addEventListener('submit',event => {
   event.preventDefault();
-  search={pack:$('pack').value,term:$('query').value.trim()};
+  search={...search,pack:$('pack').value,term:$('query').value.trim()};
   list();
 });
 $('pack').addEventListener('change',() => {
-  search={pack:$('pack').value,term:$('query').value.trim()};
+  search={...search,pack:$('pack').value,term:$('query').value.trim()};
   list();
 });
 $('destination').addEventListener('change',updateSelection);
+$('all-games').addEventListener('click',() => {search.status='';list()});
+$('downloaded-games').addEventListener('click',() => {search.status='downloaded';list()});
+$('reload-pack').addEventListener('click',() => list(0,true));
 $('prev').addEventListener('click',() => list(Math.max(0,offset-35)));
 $('next').addEventListener('click',() => {if(nextOffset!==null) list(nextOffset)});
 $('send').addEventListener('click',async () => {
   $('send').disabled = true;
   const destination=$('destination').value;
-  let added=0;
+  const items=selectedHere();
+  const pack=search.pack;
   try {
-    for (const item of selectedHere()) {
-      await enqueue(item,destination);
-      selected.delete(keyOf(item.pack,item.index)); added++;
+    await api('/api/jobs',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':'application/json'},
+      body:JSON.stringify({pack,destination,items:items.map(item => ({file:item.index,platform:item.platform}))})});
+    for (const item of items) {
+      const key=keyOf(item.pack,item.index);
+      selected.delete(key);
+      ignored.add(key);
     }
-    $('status').textContent=`${added} jogo(s) enviado(s) à fila.`;
+    $('status').textContent=`${items.length} jogo(s) enviado(s) à fila.`;
   } catch(error) {
-    $('status').textContent=`${added} jogo(s) na fila. ${error.message}`;
+    $('status').textContent=error.message;
   }
   renderGames(loadedGames,search);
   await refreshJobs();

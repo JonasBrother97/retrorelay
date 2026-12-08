@@ -33,7 +33,8 @@ def main():
     vita_game = "No-Intro/Sony - PlayStation Vita (PSN) (Content)/Example (Europe).zip"
     files = {
         ps1: [dict(index=1, name="pack/Example (USA).zip", progress=0, priority=0, size=0),
-              dict(index=2, name="pack/Existing.chd", progress=1, priority=1, size=10)],
+              dict(index=2, name="pack/Existing.chd", progress=1, priority=1, size=10),
+              dict(index=3, name="pack/Unmarked.chd", progress=1, priority=0, size=10)],
         ps2: [dict(index=4, name="Example II.iso", progress=1, priority=1, size=11),
               dict(index=5, name="Unsafe.zip", progress=1, priority=1, size=0)],
         gba: [dict(index=0, name="Example GBA.zip", progress=0, priority=1, size=0)],
@@ -168,7 +169,14 @@ def main():
             results = req("/api/files?" + urlencode(dict(pack=gba)))
             assert results["items"][0]["platform"] == "gba"
             assert results["items"][0]["action"] == "copy"
-            assert enqueue(ps1, 1)["ok"] and enqueue(ps2, 4)["ok"] and enqueue(ps2, 5)["ok"]
+            filtered = req("/api/files?" + urlencode(dict(pack=ps1,status="downloaded",sync=1)))
+            assert filtered["downloaded_count"] == filtered["total"] == 1
+            assert {g["index"] for g in filtered["items"]} == {2}
+            assert {g["index"] for g in filtered["downloaded"]} == {2}
+            assert [j["idx"] for j in req("/api/jobs")] == [9]
+            assert enqueue(ps1, 1)["ok"]
+            batch = dict(pack=ps2, destination="batocera", items=[dict(file=4), dict(file=5)])
+            assert req("/api/jobs",json.dumps(batch).encode(),"application/json")["count"] == 2
             assert enqueue(gba, 0, "folder")["ok"]
             assert req("/api/packs", b"magnet:?xt=urn:btih:" + vita.encode())["hash"] == vita
             result = req("/api/files?" + urlencode(dict(pack=vita)))
