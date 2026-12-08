@@ -275,18 +275,55 @@ pub fn sameRegion(a: std.mem.Allocator, base: []const u8, companion: []const u8)
     const base_regions = try regionsOf(a, base);
     const comp_regions = try regionsOf(a, companion);
     if (base_regions.len == 0 or comp_regions.len == 0) return true;
+    for (base_regions) |region| if (std.mem.eql(u8, region, "World")) return true;
+    for (comp_regions) |region| if (std.mem.eql(u8, region, "World")) return true;
     for (base_regions) |left| for (comp_regions) |right| if (std.mem.eql(u8, left, right)) return true;
     return false;
 }
 
 pub fn fileKind(a: std.mem.Allocator, name: []const u8) ![]const u8 {
     const lower = try std.ascii.allocLowerString(a, name);
-    if (std.mem.indexOf(u8, lower, "[upd") != null or std.mem.indexOf(u8, lower, "(update") != null or
-        std.mem.indexOf(u8, lower, "[patch") != null or std.mem.indexOf(u8, lower, "(patch") != null) return "update";
+    if (std.mem.indexOf(u8, lower, "title update") != null or std.mem.indexOf(u8, lower, "[upd") != null or
+        std.mem.indexOf(u8, lower, "(update") != null or std.mem.indexOf(u8, lower, "[patch") != null or
+        std.mem.indexOf(u8, lower, "(patch") != null) return "update";
     if (std.mem.indexOf(u8, lower, "[dlc") != null or std.mem.indexOf(u8, lower, "(dlc") != null or
         std.mem.indexOf(u8, lower, "[addon") != null or std.mem.indexOf(u8, lower, "(addon") != null or
         std.mem.indexOf(u8, lower, "(add-on") != null) return "dlc";
     return "base";
+}
+
+fn parseVersion(text: []const u8) ?u32 {
+    var parts = std.mem.splitScalar(u8, text, '.');
+    var major: u32 = 0;
+    var minor: u32 = 0;
+    var patch: u32 = 0;
+    var count: usize = 0;
+    while (parts.next()) |part| {
+        if (part.len == 0) return null;
+        const value = std.fmt.parseInt(u32, part, 10) catch return null;
+        switch (count) {
+            0 => major = value,
+            1 => minor = value,
+            2 => patch = value,
+            else => {},
+        }
+        count += 1;
+    }
+    if (count == 0) return null;
+    return major * 10000 + minor * 100 + patch;
+}
+
+pub fn updateVersion(name: []const u8) ?u32 {
+    var at: usize = 0;
+    while (at + 1 < name.len) : (at += 1) {
+        if (name[at] != '(' and name[at] != '[') continue;
+        if (name[at + 1] != 'v' and name[at + 1] != 'V') continue;
+        const close_char: u8 = if (name[at] == '(') ')' else ']';
+        const close = std.mem.indexOfScalarPos(u8, name, at + 2, close_char) orelse continue;
+        if (parseVersion(name[at + 2 .. close])) |version| return version;
+        at = close;
+    }
+    return null;
 }
 
 fn isLanguage(text: []const u8) bool {
@@ -481,4 +518,16 @@ test "Thomas Was Alone matches its Vita update and DLC" {
     try std.testing.expect(try companionOf(a, base, dlc));
     try std.testing.expectEqualStrings("update", try fileKind(a, update));
     try std.testing.expectEqualStrings("dlc", try fileKind(a, dlc));
+}
+
+test "Xbox 360 Title Updates match base games with the latest version" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const base = "Minerva/Redump/Microsoft - Xbox 360/Gears of War (USA, Europe) (En,Fr,De).zip";
+    const tu = "Minerva/No-Intro/Unofficial - Microsoft - Xbox 360 (Title Updates)/Gears of War (World) (v5).zip";
+    try std.testing.expectEqualStrings("update", try fileKind(a, tu));
+    try std.testing.expect(try companionOf(a, base, tu));
+    try std.testing.expectEqual(@as(?u32, 50000), updateVersion("Gears of War (World) (v5).zip"));
+    try std.testing.expectEqual(@as(?u32, 10100), updateVersion("Game [USA] [PATCH] [v1.01] [NoNpDRM].zip"));
 }

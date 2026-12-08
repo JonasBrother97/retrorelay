@@ -1030,6 +1030,19 @@ fn addSpec(a: A, specs: *std.ArrayList(JobSpec), seen: *std.StringHashMap(void),
     return true;
 }
 
+fn hasNewerUpdate(a: A, base: []const u8, candidate: Game, entries: []const Game) bool {
+    const candidate_kind = media.fileKind(a, candidate.name) catch return false;
+    if (!eql(u8, candidate_kind, "update")) return false;
+    const version = media.updateVersion(candidate.name) orelse return false;
+    for (entries) |other| {
+        if (other.index == candidate.index) continue;
+        if (!(media.companionOf(a, base, other.name) catch false)) continue;
+        if (!eql(u8, media.fileKind(a, other.name) catch "", "update")) continue;
+        if ((media.updateVersion(other.name) orelse 0) > version) return true;
+    }
+    return false;
+}
+
 fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const u8, method: [*c]const u8, _: [*c]const u8, data: [*c]const u8, upload_size: [*c]usize, context: [*c]?*anyopaque) callconv(.c) c.enum_MHD_Result {
     const conn = connection orelse return c.MHD_NO;
     const path = std.mem.span(url);
@@ -1318,6 +1331,7 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
                     if (eql(u8, candidate_kind, "base")) continue;
                     if (!(media.companionOf(a, base.game.name, candidate.name) catch false)) continue;
                     if (!supported(candidate, base.platform)) continue;
+                    if (hasNewerUpdate(a, base.game.name, candidate, scoped)) continue;
                     if (addSpec(a, &specs, &seen, batch.pack, candidate, base.platform, "updates") catch false) companions += 1;
                 }
                 const packs = packsAt(a) catch return c.MHD_NO;
@@ -1336,6 +1350,7 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
                         if (eql(u8, candidate_kind, "base")) continue;
                         if (!(media.companionOf(a, base.game.name, candidate.name) catch false)) continue;
                         if (!supported(candidate, other_platform)) continue;
+                        if (hasNewerUpdate(a, base.game.name, candidate, entries)) continue;
                         if (addSpec(a, &specs, &seen, other.hash, candidate, other_platform, "updates") catch false) companions += 1;
                     }
                 }
