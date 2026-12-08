@@ -234,6 +234,8 @@ def main():
             assert req("/api/jobs")[0]["destination"] == "batocera"
             assert req("/api/packs", b"magnet:?xt=urn:btih:" + ps1.encode())["hash"] == ps1
             assert req("/api/packs", b"magnet:?xt=urn:btih:" + metadata.encode())["pending"]
+            pending = req("/api/files?" + urlencode(dict(pack=metadata)))
+            assert pending["pending"] and pending["progress"]["total"] == 0
             assert req("/api/packs", uploaded, "application/x-bittorrent")["hash"] == gba
             wait_for(lambda: not next(p for p in req("/api/packs") if p["hash"] == gba)["pending"])
             assert files[gba][0]["priority"] == 0
@@ -283,6 +285,20 @@ def main():
             assert active["active_count"] == 1
             assert [g["index"] for g in active["items"]] == [12]
             assert {j["index"] for j in active["active"]} == {12}
+            try:
+                req("/api/packs/remove", json.dumps(dict(hash=slow)).encode(), "application/json")
+            except HTTPError as exc:
+                assert exc.code == 409
+            else:
+                raise AssertionError("removed a pack with an active import")
+            try:
+                req("/api/packs/remove", json.dumps(dict(hash=ps1)).encode(), "application/json")
+            except HTTPError as exc:
+                assert exc.code == 409
+            else:
+                raise AssertionError("removed a configured pack")
+            assert req("/api/packs/remove", json.dumps(dict(hash=xbox360)).encode(), "application/json")["ok"]
+            assert not any(p["hash"] == xbox360 for p in req("/api/packs"))
             assert not (root / "roms/ps2/Unsafe").exists()
             assert files[ps1][1]["priority"] == 1 and archive.exists()
             assert [event[0] for event in mutations].count("add") == 2

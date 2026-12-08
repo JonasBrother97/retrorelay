@@ -138,14 +138,26 @@ async function list(page = 0, forceSync = false) {
     if (id !== searchId) return;
     if (data.pending) {
       $('games').replaceChildren(); savePath = '';
-      $('status').textContent = 'Aguardando a lista do torrent e preparando a seleção. Nenhum jogo foi solicitado.';
+      const progress = data.progress || {};
+      const total = Number(progress.total) || 0;
+      const cleared = Number(progress.cleared) || 0;
+      $('pack-progress').hidden = total === 0;
+      $('pack-progress').max = total || 1;
+      $('pack-progress').value = cleared;
+      const packOption = [...$('pack').options].find(option => option.value === active.pack);
+      if (packOption && data.pack_name) packOption.text = data.pack_name;
+      const label = total
+        ? `Preparando no qBittorrent: ${cleared.toLocaleString('pt-BR')} de ${total.toLocaleString('pt-BR')} arquivos desmarcados.`
+        : (progress.state === 'metaDL' ? 'Baixando metadados do torrent…' : 'Aguardando o qBittorrent processar o torrent…');
+      $('status').textContent = `${label} Nenhum jogo foi solicitado.`;
       updateSelection();
       metadataTimer = setTimeout(async () => {
         try { await loadPacks(active.pack); } catch {}
         if (id === searchId) list(page);
-      }, 6000);
+      }, 3000);
       return;
     }
+    $('pack-progress').hidden = true;
     activeJobs = new Map((data.active || []).map(job => [job.index,job.state]));
     if (data.downloaded) syncCompleted(active.pack,data.downloaded);
     $('downloaded-games').textContent = `Baixados (${data.downloaded_count})`;
@@ -210,6 +222,12 @@ let importing = false;
 async function addTorrents(items) {
   if (importing || !items.length) return;
   importing = true;
+  const addButton = $('add-form').querySelector('button');
+  addButton.disabled = true;
+  $('torrent-file').disabled = true;
+  $('add-progress').hidden = false;
+  $('add-progress').max = items.length;
+  $('add-progress').value = 0;
   const added = [], failed = [];
   for (const [i, item] of items.entries()) {
     const label = item.label.length > 80 ? item.label.slice(0,77) + '…' : item.label;
@@ -218,15 +236,33 @@ async function addTorrents(items) {
       const pack = await api('/api/packs',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':item.type},body:item.body});
       added.push(pack);
     } catch (error) { failed.push(`${label}: ${error.message}`); }
+    $('add-progress').value = i+1;
   }
-  importing = false;
   $('query').value=''; $('torrent-link').value=''; $('torrent-file').value=''; $('region').value='';
   if (added.length) {
+    const wanted = new Set(added.map(p => p.hash));
+    $('add-progress').max = added.length;
+    $('add-progress').value = 0;
+    for (let round = 0; round < 60; round++) {
+      const packs = await api('/api/packs').catch(() => []);
+      const pending = added.filter(p => wanted.has(p.hash) && packs.find(x => x.hash === p.hash)?.pending).length;
+      const done = added.length - pending;
+      $('add-progress').value = done;
+      $('add-status').textContent = pending
+        ? `Finalizando no qBittorrent: ${done}/${added.length} pack(s) prontos…`
+        : `${added.length} pack(s) adicionado(s).`;
+      if (!pending) break;
+      await new Promise(done => setTimeout(done, 2000));
+    }
     const last = added[added.length-1];
     await loadPacks(last.hash);
     search = {pack:last.hash,term:'',status:'',region:''};
     await list();
   }
+  $('add-progress').hidden = true;
+  addButton.disabled = false;
+  $('torrent-file').disabled = false;
+  importing = false;
   const ok = added.length ? `${added.length} pack(s) adicionado(s).` : 'Nenhum pack adicionado.';
   $('add-status').textContent = failed.length ? `${ok} Falhas: ${failed.join(' · ')}` : ok;
 }
@@ -255,6 +291,21 @@ $('rename-pack').addEventListener('click',() => {
   $('rename-status').textContent='';
   $('rename-dialog').showModal();
   $('rename-name').select();
+});
+$('remove-pack').addEventListener('click',async () => {
+  const hash=$('pack').value;
+  if (!hash) return;
+  const name=$('pack').options[$('pack').selectedIndex]?.text || 'pack';
+  if (!confirm(`Remover "${name}" da lista do RetroRelay?\nO torrent continua no qBittorrent e os arquivos não são apagados.`)) return;
+  $('status').textContent='Removendo pack…';
+  try {
+    await api('/api/packs/remove',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':'application/json'},body:JSON.stringify({hash})});
+    await loadPacks('');
+    const first=$('pack').value;
+    search={pack:first,term:'',status:'',region:''};
+    if (first) await list(); else { $('games').replaceChildren(); $('status').textContent='Nenhum pack na lista.'; }
+    $('status').textContent='Pack removido da lista. O torrent continua no qBittorrent.';
+  } catch (error) { $('status').textContent=error.message; }
 });
 $('rename-cancel').addEventListener('click',() => $('rename-dialog').close());
 $('rename-form').addEventListener('submit',async event => {

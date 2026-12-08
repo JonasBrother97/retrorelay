@@ -147,6 +147,15 @@ fn packFor(a: A, hash: []const u8) !?Pack {
     return null;
 }
 
+fn removePack(hash: []const u8) !void {
+    const db = try openDb();
+    defer _ = c.sqlite3_close(db);
+    const s = try statement(db, "DELETE FROM packs WHERE hash=?");
+    defer _ = c.sqlite3_finalize(s);
+    bind(s, 1, hash);
+    if (c.sqlite3_step(s) != c.SQLITE_DONE) return error.Database;
+}
+
 fn savePack(pack: Pack) !void {
     const db = try openDb();
     defer _ = c.sqlite3_close(db);
@@ -277,6 +286,7 @@ fn setPackName(hash: []const u8, name: []const u8) !void {
     const a = std.heap.page_allocator;
     if (name.len == 0) {
         _ = pack_names.remove(hash);
+        _ = derived_names.remove(hash);
     } else {
         const key = try a.dupe(u8, hash);
         const value = try a.dupe(u8, name);
@@ -426,7 +436,7 @@ fn stagePack(a: A, pack: Pack, t: Torrent) !void {
         if (ids.items.len != 0) try ids.append(a, '|');
         try ids.appendSlice(a, try std.fmt.allocPrint(a, "{d}", .{game.index}));
         count += 1;
-        if (count % 200 == 0) {
+        if (count % 1000 == 0) {
             _ = try qbit(a, "filePrio", try std.fmt.allocPrint(a, "hash={s}&id={s}&priority=0", .{ t.hash, ids.items }));
             ids.clearRetainingCapacity();
         }
@@ -903,7 +913,7 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
     }
     const upload: *Upload = @ptrCast(@alignCast(context.*.?));
     if (upload_size.* != 0) {
-        const limit: usize = if (eql(u8, path, "/api/packs")) 32 * 1024 * 1024 else if (eql(u8, path, "/api/jobs") or eql(u8, path, "/api/packs/rename")) 128 * 1024 else 0;
+        const limit: usize = if (eql(u8, path, "/api/packs")) 32 * 1024 * 1024 else if (eql(u8, path, "/api/jobs") or eql(u8, path, "/api/packs/rename") or eql(u8, path, "/api/packs/remove")) 128 * 1024 else 0;
         if (!post or !sameOrigin(conn) or upload_size.* > limit or upload.bytes.items.len > limit - upload_size.*) {
             upload.rejected = true;
         } else if (!upload.rejected) {
@@ -958,6 +968,17 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         setPackName(body.hash, trimmed) catch return fail(a, conn, 500, "Não consegui salvar o nome.");
         return sendJson(a, conn, 200, .{ .ok = true, .name = packLabel(body.hash, pack.name) });
     }
+    if (post and eql(u8, path, "/api/packs/remove")) {
+        const body = jsonParse(struct { hash: []const u8 = "" }, a, upload.bytes.items) catch return fail(a, conn, 400, "Pedido de remoção inválido.");
+        if (!media.validHash(body.hash)) return fail(a, conn, 400, "Pack inválido.");
+        for (cfg.packs) |configured_pack| if (eql(u8, configured_pack.hash, body.hash)) return fail(a, conn, 409, "Pack definido em RELAY_PACKS; remova da configuração.");
+        _ = (packFor(a, body.hash) catch return fail(a, conn, 500, "Banco de packs indisponível.")) orelse return fail(a, conn, 404, "Pack não configurado.");
+        const active = jobs(a, true) catch return fail(a, conn, 500, "Banco de tarefas indisponível.");
+        for (active) |job| if (eql(u8, job.hash, body.hash)) return fail(a, conn, 409, "Há importações ativas para este pack.");
+        removePack(body.hash) catch return fail(a, conn, 500, "Não consegui remover o pack.");
+        setPackName(body.hash, "") catch {};
+        return sendJson(a, conn, 200, .{ .ok = true });
+    }
     if (post and eql(u8, path, "/api/packs")) {
         const kind = c.MHD_lookup_connection_value(conn, c.MHD_HEADER_KIND, "Content-Type");
         const binary = kind != null and eql(u8, std.mem.span(kind), "application/x-bittorrent");
@@ -972,7 +993,30 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
     if (eql(u8, verb, "GET") and eql(u8, path, "/api/files")) {
         const hash = parameter(conn, "pack");
         const pack = (packFor(a, hash) catch return fail(a, conn, 500, "Banco de packs indisponível.")) orelse return fail(a, conn, 404, "Pack não configurado.");
-        if (pack.pending) return sendJson(a, conn, 200, .{ .items = [_]Game{}, .total = @as(usize, 0), .next = @as(?usize, null), .pending = true });
+        if (pack.pending) {
+            var name = pack.name;
+            var total: usize = 0;
+            var cleared: usize = 0;
+            var state: []const u8 = "";
+            const live = jsonParse([]Torrent, a, qbit(a, "info", null) catch "") catch &.{};
+            for (live) |t| if (eql(u8, t.hash, hash)) {
+                if (t.name.len > 0) name = t.name;
+                state = t.state;
+                if (files(a, hash)) |entries| {
+                    total = entries.len;
+                    for (entries) |game| if (game.priority == 0) {
+                        cleared += 1;
+                    };
+                } else |_| {}
+                break;
+            };
+            if (name.len > 0 and !eql(u8, name, pack.name)) {
+                var updated = pack;
+                updated.name = name;
+                savePack(updated) catch {};
+            }
+            return sendJson(a, conn, 200, .{ .items = [_]Game{}, .total = @as(usize, 0), .next = @as(?usize, null), .pending = true, .pack_name = packLabel(hash, name), .progress = .{ .total = total, .cleared = cleared, .state = state } });
+        }
         const term = parameter(conn, "q");
         const region = parameter(conn, "region");
         const offset = std.fmt.parseInt(usize, parameter(conn, "offset"), 10) catch 0;

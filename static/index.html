@@ -9,11 +9,11 @@
 <h1 id="add-title">Biblioteca Batocera</h1>
 <form id="add-form" class="add-form"><label>Link do torrent<input id="torrent-link" type="text" placeholder="magnet: ou link HTTPS do .torrent" maxlength="16384"></label><button type="submit">Adicionar</button></form>
 <label class="file-control">Ou abra vários arquivos .torrent<input id="torrent-file" type="file" accept=".torrent,application/x-bittorrent" multiple></label>
-<p id="add-status" role="status"></p>
+<p id="add-status" role="status"></p><progress id="add-progress" hidden></progress>
 </section>
 <section class="library" aria-labelledby="library-title">
 <h2 id="library-title">Jogos no pack</h2>
-<form id="search-form"><label>Pack<span class="pack-row"><select id="pack" required></select><button id="rename-pack" type="button">Renomear</button></span></label>
+<form id="search-form"><label>Pack<span class="pack-row"><select id="pack" required></select><button id="rename-pack" type="button">Renomear</button><button id="remove-pack" type="button">Remover</button></span></label>
 <label>Jogo<input id="query" type="search" placeholder="Ex.: God of War" maxlength="200"></label>
 <label>Região<select id="region"><option value="">Todas</option><option>USA</option><option>Europe</option><option>Japan</option><option>World</option><option>Asia</option><option>Australia</option><option>Brazil</option><option>Canada</option><option>Korea</option><option>China</option><option>Taiwan</option><option>France</option><option>Germany</option><option>Spain</option><option>Italy</option><option>UK</option></select></label>
 <button type="submit">Buscar</button></form>
@@ -24,7 +24,7 @@
 <button id="downloading-games" type="button" aria-pressed="false">Baixando (0)</button>
 <button id="reload-pack" type="button">Atualizar do qBittorrent</button>
 </div>
-<p id="status" role="status"></p>
+<p id="status" role="status"></p><progress id="pack-progress" hidden></progress>
 <div id="games"></div>
 <nav id="pagination" aria-label="Páginas"><button id="prev" type="button">Anterior</button><button id="next" type="button">Próxima</button></nav>
 <div class="selection"><span id="count"></span><button class="action" id="send" type="button" disabled>Baixar e preparar seleção</button></div>
