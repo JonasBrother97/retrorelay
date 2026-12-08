@@ -1524,6 +1524,10 @@ fn scanUpdates(a: A, pack: Pack) !ScanResult {
                 break :blk list_scoped;
             };
             for (entries) |candidate| {
+                if (installed_title.len > 0) {
+                    const candidate_title = bracketTitleId(candidate.name);
+                    if (candidate_title.len > 0 and !eql(u8, candidate_title, installed_title)) continue;
+                }
                 const candidate_kind = media.fileKind(a, candidate.name) catch continue;
                 if (eql(u8, candidate_kind, "base")) continue;
                 if (!(media.companionOf(a, base.name, candidate.name) catch false)) continue;
