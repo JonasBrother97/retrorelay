@@ -41,7 +41,8 @@ def main():
         gba: [dict(index=0, name="Example GBA.zip", progress=0, priority=1, size=0)],
         metadata: [],
         vita: [dict(index=8,name=vita_game,progress=1,priority=1,size=0)],
-        psp: [dict(index=6, name="Minerva_Myrient/Redump/Sony - PlayStation Portable/Example (Europe).zip", progress=0, priority=0, size=12)],
+        psp: [dict(index=6, name="Minerva_Myrient/Redump/Sony - PlayStation Portable/Example (Europe).zip", progress=0, priority=0, size=12),
+              dict(index=7, name="Minerva_Myrient/Redump/Sony - PlayStation Portable/Example II (USA).zip", progress=0, priority=0, size=13)],
     }
     torrents = {
         ps1: dict(hash=ps1, name="Sony PlayStation", state="stoppedDL", save_path="/downloads/torrents/ps1"),

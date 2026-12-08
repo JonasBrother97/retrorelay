@@ -234,7 +234,9 @@ fn commonFolder(entries: []const Game) ?[]const u8 {
         const end = @min(folder.len, other.len);
         var at: usize = 0;
         while (at < end and folder[at] == other[at]) at += 1;
-        while (at > 0 and folder[at - 1] != '/') at -= 1;
+        if (!(at == folder.len or folder[at] == '/') or !(at == other.len or other[at] == '/')) {
+            while (at > 0 and folder[at - 1] != '/') at -= 1;
+        }
         folder = folder[0..at];
     }
     const trimmed = std.mem.trimEnd(u8, folder, "/");
