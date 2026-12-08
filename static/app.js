@@ -229,6 +229,9 @@ async function refreshJobs() {
     $('downloading-games').textContent = `Baixando (${activeCount})`;
     $('jobs').replaceChildren();
     $('badge').textContent = summary.active;
+    $('queue-active').textContent = `${summary.active || 0} ativo(s)`;
+    $('queue-ready').textContent = `${summary.ready || 0} pronto(s)`;
+    $('queue-errors').textContent = `${summary.errors || 0} erro(s)`;
     $('queue-status').textContent = jobs.length ? '' : (queueOffset > 0 ? 'Voltando para a primeira página…' : 'Nada na fila.');
     if (!jobs.length && queueOffset > 0) { queueOffset = Math.max(0, queueOffset - QUEUE_PAGE); return refreshJobs(); }
     const pages = Math.max(1, Math.ceil(summary.total / QUEUE_PAGE));
@@ -373,6 +376,7 @@ async function loadPacks(prefer) {
   }
   if (active === ALL || packs.some(p => p.hash === active && (p.role !== 'companions' || show))) $('pack').value = active;
   else if ($('pack').options.length > 1) $('pack').selectedIndex = 1;
+  if (packs.length === 0) $('add-panel').open = true;
   updateRoleButton();
   clearTimeout(nameTimer);
   if (waiting) nameTimer = setTimeout(() => loadPacks($('pack').value).catch(() => {}), 5000);
@@ -685,6 +689,16 @@ $('send').addEventListener('click',async () => {
     await refreshJobs();
   } catch(error) { $('status').textContent=error.message; }
 })();
+const tabLinks = [...document.querySelectorAll('.tabs a')];
+const tabSections = tabLinks.map(link => document.querySelector(link.getAttribute('href'))).filter(Boolean);
+const setTab = id => { for (const link of tabLinks) link.classList.toggle('active', link.dataset.tab === id); };
+for (const link of tabLinks) link.addEventListener('click', () => setTab(link.dataset.tab));
+if ('IntersectionObserver' in window) {
+  const observer = new IntersectionObserver(entries => {
+    for (const entry of entries) if (entry.isIntersecting) setTab(entry.target.id);
+  }, { rootMargin: '-45% 0px -50% 0px', threshold: 0 });
+  for (const section of tabSections) observer.observe(section);
+}
 $('queue-prev').addEventListener('click',() => { queueOffset = Math.max(0, queueOffset - QUEUE_PAGE); refreshJobs(); });
 $('queue-next').addEventListener('click',() => { queueOffset += QUEUE_PAGE; refreshJobs(); });
 setInterval(refreshJobs,3000);

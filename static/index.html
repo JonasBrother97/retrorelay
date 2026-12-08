@@ -1,49 +1,147 @@
 <!doctype html>
 <html lang="pt-BR">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>RetroRelay</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0e1116">
+<title>RetroRelay</title>
+<link rel="stylesheet" href="/style.css">
+<script defer src="/app.js"></script>
+</head>
 <body>
-<header><div class="wrap brand"><span class="mark" aria-hidden="true">R</span><strong>RetroRelay</strong><a href="#queue">Fila <span id="badge">0</span></a><button id="qbit-status" type="button">qBittorrent</button></div></header>
+<header class="topbar">
+<div class="wrap topbar-inner">
+<a class="brand" href="#library" aria-label="RetroRelay">
+<span class="mark" aria-hidden="true">R</span>
+<span class="brand-text"><strong>RetroRelay</strong><small>Biblioteca Batocera</small></span>
+</a>
+<nav class="tabs" aria-label="Seções">
+<a href="#library" data-tab="library" class="active">Biblioteca</a>
+<a href="#queue" data-tab="queue">Fila <span id="badge" class="badge">0</span></a>
+</nav>
+<button id="qbit-status" type="button" class="ghost">qBittorrent</button>
+</div>
+</header>
+
 <main class="wrap">
-<section aria-labelledby="add-title">
-<h1 id="add-title">Biblioteca Batocera</h1>
-<form id="add-form" class="add-form"><label>Link do torrent<input id="torrent-link" type="text" placeholder="magnet: ou link HTTPS do .torrent" maxlength="16384"></label><button type="submit">Adicionar</button></form>
-<label class="file-control">Ou abra vários arquivos .torrent<input id="torrent-file" type="file" accept=".torrent,application/x-bittorrent" multiple></label>
-<p id="add-status" role="status"></p><progress id="add-progress" hidden></progress>
+<section class="intro" aria-labelledby="page-title">
+<p class="eyebrow">SMB · Batocera</p>
+<h1 id="page-title">Seus jogos prontos para o Batocera</h1>
+<p class="lead">Baixe pelo qBittorrent, escolha o que importar e o RetroRelay publica nas pastas finais que o Batocera lê pelo SMB.</p>
 </section>
-<section class="library" aria-labelledby="library-title">
+
+<details class="panel add-panel" id="add-panel">
+<summary class="panel-summary"><span>Adicionar torrent</span><small>magnet, link HTTPS ou arquivos .torrent</small></summary>
+<div class="panel-body">
+<form id="add-form" class="add-form">
+<label>Link do torrent<input id="torrent-link" type="text" placeholder="magnet:?xt=... ou https://.../jogo.torrent" maxlength="16384"></label>
+<button type="submit" class="primary">Adicionar</button>
+</form>
+<label class="file-control">Ou abra vários arquivos .torrent<input id="torrent-file" type="file" accept=".torrent,application/x-bittorrent" multiple></label>
+<p id="add-status" role="status" class="meta"></p>
+<progress id="add-progress" hidden></progress>
+</div>
+</details>
+
+<section id="library" class="panel" aria-labelledby="library-title">
+<header class="panel-head">
+<div>
 <h2 id="library-title">Jogos no pack</h2>
-<form id="search-form"><label>Pack<span class="pack-row"><select id="pack" required></select></span></label>
+<p class="meta">Escolha um pack, filtre a lista e monte a seleção.</p>
+</div>
+<p id="status" role="status" class="panel-status"></p>
+</header>
+
+<form id="search-form" class="search-form">
+<label>Pack<span class="pack-row"><select id="pack" required></select></span></label>
 <label>Jogo<input id="query" type="search" placeholder="Ex.: God of War" maxlength="200"></label>
 <label>Região<select id="region"><option value="">Todas</option></select></label>
-<button type="submit">Buscar</button></form>
-<div class="pack-actions"><button id="rename-pack" type="button">Renomear pack</button><button id="remove-pack" type="button">Remover pack</button><button id="toggle-role" type="button">Marcar como updates/DLC</button><button id="import-downloaded" type="button">Importar baixados</button><button id="download-updates" type="button">Baixar updates/DLC faltantes</button><button id="reprocess-pack" type="button">Reprocessar publicados</button></div>
-<label class="companion-toggle"><input type="checkbox" id="show-companions"> Mostrar packs de updates/DLC</label>
-<label class="pack-console">Console do pack<select id="pack-console"><option value="">Automático</option></select></label>
-<div class="pack-content-row"><label>Conteúdo do pack<input id="pack-path" list="pack-paths" placeholder="Raiz do torrent"><datalist id="pack-paths"></datalist></label><button id="choose-folder" type="button">Escolher pasta</button><button id="apply-path" type="button">Aplicar</button></div>
-<div class="destination"><label>Onde vou jogar<select id="destination"></select></label><p id="paths" class="meta"></p></div>
+<button type="submit" class="primary">Buscar</button>
+</form>
+
+<div class="action-bar">
+<div class="action-main">
+<button id="import-downloaded" type="button" class="primary">Importar baixados</button>
+<button id="download-updates" type="button">Baixar updates/DLC</button>
+<button id="reprocess-pack" type="button">Reprocessar publicados</button>
+</div>
+<details class="more-actions">
+<summary>Ações do pack</summary>
+<div class="more-menu">
+<button id="rename-pack" type="button">Renomear pack</button>
+<button id="toggle-role" type="button">Marcar como updates/DLC</button>
+<button id="remove-pack" type="button" class="danger">Remover pack</button>
+</div>
+</details>
+</div>
+
+<details class="pack-settings">
+<summary>Configurações do pack</summary>
+<div class="settings-grid">
+<label class="inline"><input type="checkbox" id="show-companions"> Mostrar packs de updates/DLC</label>
+<label>Console do pack<select id="pack-console"><option value="">Automático</option></select></label>
+<div class="pack-content-row">
+<label>Conteúdo do pack<input id="pack-path" list="pack-paths" placeholder="Raiz do torrent"><datalist id="pack-paths"></datalist></label>
+<button id="choose-folder" type="button">Escolher pasta</button>
+<button id="apply-path" type="button">Aplicar</button>
+</div>
+<div class="destination">
+<label>Onde vou jogar<select id="destination"></select></label>
+<p id="paths" class="meta"></p>
+</div>
+</div>
+</details>
+
 <div class="filters" aria-label="Filtro dos jogos">
 <button id="all-games" type="button" aria-pressed="true">Todos</button>
 <button id="downloaded-games" type="button" aria-pressed="false">Baixados</button>
 <button id="downloading-games" type="button" aria-pressed="false">Baixando (0)</button>
-<button id="reload-pack" type="button">Atualizar do qBittorrent</button>
+<button id="reload-pack" type="button" class="ghost">Atualizar do qBittorrent</button>
 </div>
-<p id="status" role="status"></p><progress id="pack-progress" hidden></progress>
-<div id="games"></div>
-<nav id="pagination" aria-label="Páginas"><button id="prev" type="button">Anterior</button><button id="next" type="button">Próxima</button></nav>
-<div class="selection"><span id="count"></span><div class="selection-buttons"><button id="clear-selection" type="button">Limpar seleção</button><button class="action" id="send" type="button" disabled>Baixar e preparar seleção</button></div></div>
+
+<progress id="pack-progress" hidden></progress>
+<div id="games" class="list"></div>
+<nav id="pagination" class="pager" aria-label="Páginas dos jogos"><button id="prev" type="button">Anterior</button><button id="next" type="button">Próxima</button></nav>
+
+<div class="selection-bar">
+<span id="count" class="meta"></span>
+<div class="selection-buttons">
+<button id="clear-selection" type="button" class="ghost">Limpar seleção</button>
+<button class="primary" id="send" type="button" disabled>Baixar e preparar seleção</button>
+</div>
+</div>
 </section>
-<section id="queue" aria-labelledby="queue-title"><h2 id="queue-title">Fila de importação</h2><p id="queue-status" role="status"></p><div id="jobs"></div><nav id="queue-pagination" aria-label="Páginas da fila"><button id="queue-prev" type="button">Anterior</button><span id="queue-page" class="meta"></span><button id="queue-next" type="button">Próxima</button></nav></section>
+
+<section id="queue" class="panel" aria-labelledby="queue-title">
+<header class="panel-head">
+<div>
+<h2 id="queue-title">Fila de importação</h2>
+<p class="meta">Acompanhe o processamento e cancele o que não quiser.</p>
+</div>
+<div class="chips" aria-label="Resumo da fila">
+<span class="chip" id="queue-active">0 ativos</span>
+<span class="chip" id="queue-ready">0 prontos</span>
+<span class="chip warn" id="queue-errors">0 erros</span>
+</div>
+</header>
+<p id="queue-status" role="status" class="panel-status"></p>
+<div id="jobs" class="list compact"></div>
+<nav id="queue-pagination" class="pager" aria-label="Páginas da fila"><button id="queue-prev" type="button">Anterior</button><span id="queue-page" class="meta"></span><button id="queue-next" type="button">Próxima</button></nav>
+</section>
 </main>
+
+<footer class="wrap footer"><span>RetroRelay · Batocera via SMB</span><a href="#library">Voltar ao topo</a></footer>
+
 <dialog id="rename-dialog" aria-labelledby="rename-title">
 <form id="rename-form">
 <h2 id="rename-title">Renomear pack</h2>
 <label>Nome do pack<input id="rename-name" type="text" maxlength="80"></label>
 <p class="meta">O nome é salvo neste servidor. Deixe em branco para voltar ao nome automático da pasta do console.</p>
 <p id="rename-status" role="status"></p>
-<div class="dialog-actions"><button id="rename-cancel" type="button">Cancelar</button><button type="submit">Salvar</button></div>
+<div class="dialog-actions"><button id="rename-cancel" type="button">Cancelar</button><button type="submit" class="primary">Salvar</button></div>
 </form>
 </dialog>
+
 <dialog id="remove-dialog" aria-labelledby="remove-title">
 <form id="remove-form">
 <h2 id="remove-title">Remover pack</h2>
@@ -55,9 +153,10 @@
 </div>
 <label class="remove-check"><input type="checkbox" id="remove-published"><span>Apagar também os jogos já publicados no Batocera<br><small>Remove as pastas correspondentes em roms. Saves não são afetados.</small></span></label>
 <p id="remove-status" role="status"></p>
-<div class="dialog-actions"><button id="remove-cancel" type="button">Cancelar</button><button id="remove-submit" type="submit">Remover</button></div>
+<div class="dialog-actions"><button id="remove-cancel" type="button">Cancelar</button><button id="remove-submit" type="submit" class="danger">Remover</button></div>
 </form>
 </dialog>
+
 <dialog id="folder-dialog" aria-labelledby="folder-title">
 <div class="dialog-body">
 <h2 id="folder-title">Conteúdo do pack</h2>
@@ -65,9 +164,10 @@
 <label>Filtrar<input id="folder-filter" type="search" placeholder="Digite parte do caminho" autocomplete="off"></label>
 <div id="folder-list" class="folder-list" role="listbox" aria-label="Pastas do torrent"></div>
 <p id="folder-status" class="meta" role="status"></p>
-<div class="dialog-actions"><button id="folder-root" type="button">Raiz do torrent</button><button id="folder-cancel" type="button">Cancelar</button><button id="folder-apply" type="button">Usar pasta</button></div>
+<div class="dialog-actions"><button id="folder-root" type="button">Raiz do torrent</button><button id="folder-cancel" type="button">Cancelar</button><button id="folder-apply" type="button" class="primary">Usar pasta</button></div>
 </div>
 </dialog>
+
 <dialog id="qbit-dialog" aria-labelledby="qbit-title">
 <div class="dialog-body">
 <h2 id="qbit-title">qBittorrent</h2>
@@ -78,7 +178,8 @@
 <dt>Versão</dt><dd id="qbit-version">—</dd>
 </dl>
 <p id="qbit-error" class="meta"></p>
-<div class="dialog-actions"><button id="qbit-test" type="button">Testar conexão</button><button id="qbit-close" type="button">Fechar</button></div>
+<div class="dialog-actions"><button id="qbit-test" type="button">Testar conexão</button><button id="qbit-close" type="button" class="primary">Fechar</button></div>
 </div>
 </dialog>
-</body></html>
+</body>
+</html>

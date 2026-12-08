@@ -29,6 +29,7 @@ const Config = struct {
 };
 var cfg: Config = undefined;
 var add_lock: c.pthread_mutex_t = undefined;
+var qbit_lock: c.pthread_mutex_t = undefined;
 var names_lock: c.pthread_mutex_t = undefined;
 var pack_names: std.StringHashMap([]const u8) = undefined;
 var derived_names: std.StringHashMap([]const u8) = undefined;
@@ -934,12 +935,12 @@ fn jobsPage(a: A, offset: usize, limit: usize) ![]Job {
 }
 
 const PackActive = struct { hash: []const u8, active: usize };
-const JobSummary = struct { active: usize, total: usize, packs: []const PackActive };
+const JobSummary = struct { active: usize, ready: usize, errors: usize, total: usize, packs: []const PackActive };
 
 fn jobSummary(a: A) !JobSummary {
     const db = try openDb();
     defer _ = c.sqlite3_close(db);
-    var summary = JobSummary{ .active = 0, .total = 0, .packs = &.{} };
+    var summary = JobSummary{ .active = 0, .ready = 0, .errors = 0, .total = 0, .packs = &.{} };
     {
         const s = try statement(db, "SELECT COUNT(*) FROM jobs");
         defer _ = c.sqlite3_finalize(s);
@@ -949,6 +950,16 @@ fn jobSummary(a: A) !JobSummary {
         const s = try statement(db, "SELECT COUNT(*) FROM jobs WHERE state IN ('queued','downloading','preparing')");
         defer _ = c.sqlite3_finalize(s);
         if (c.sqlite3_step(s) == c.SQLITE_ROW) summary.active = @intCast(c.sqlite3_column_int64(s, 0));
+    }
+    {
+        const s = try statement(db, "SELECT COUNT(*) FROM jobs WHERE state='ready'");
+        defer _ = c.sqlite3_finalize(s);
+        if (c.sqlite3_step(s) == c.SQLITE_ROW) summary.ready = @intCast(c.sqlite3_column_int64(s, 0));
+    }
+    {
+        const s = try statement(db, "SELECT COUNT(*) FROM jobs WHERE state='error'");
+        defer _ = c.sqlite3_finalize(s);
+        if (c.sqlite3_step(s) == c.SQLITE_ROW) summary.errors = @intCast(c.sqlite3_column_int64(s, 0));
     }
     var packs: std.ArrayList(PackActive) = .empty;
     {
@@ -1459,7 +1470,15 @@ fn process(a: A, job: Job, torrent: Torrent, all: []const Game, platform: []cons
         if (!eql(u8, job.name, game.name) or !supported(game, platform)) return error.FileChanged;
         if (game.progress >= 1) return publish(a, job, torrent, game, platform);
         if (eql(u8, job.state, "queued")) {
-            const was_stopped = stopped(torrent);
+            if (c.pthread_mutex_lock(&qbit_lock) != 0) return error.WorkerStart;
+            defer _ = c.pthread_mutex_unlock(&qbit_lock);
+            var current = torrent;
+            const fresh = jsonParse([]Torrent, a, try qbit(a, "info", null)) catch return error.QbitUnavailable;
+            for (fresh) |item| if (eql(u8, job.hash, item.hash)) {
+                current = item;
+                break;
+            };
+            const was_stopped = stopped(current);
             if (was_stopped) {
                 for (all) |other| if (other.index != job.idx and other.priority > 0 and other.progress < 1)
                     return error.OtherIncompleteFiles;
@@ -1747,6 +1766,7 @@ fn workOnce(a: A, worker_id: usize, workers: usize) !void {
         process(a, job, torrent, entries, if (job.platform.len > 0) job.platform else pack.platform) catch |err| switch (err) {
             error.QbitUnavailable => {},
             error.PathUnavailable => update(job, "downloading", job.progress, explain(err)),
+            error.TitleNotInstalled => update(job, "queued", job.progress, "Aguardando o jogo base ser publicado."),
             else => update(job, "error", job.progress, explain(err)),
         };
     }
@@ -2324,6 +2344,7 @@ pub fn main() !void {
         try migrate(db);
     }
     if (c.pthread_mutex_init(&add_lock, null) != 0) return error.WorkerStart;
+    if (c.pthread_mutex_init(&qbit_lock, null) != 0) return error.WorkerStart;
     if (c.pthread_mutex_init(&names_lock, null) != 0) return error.WorkerStart;
     pack_names = .init(std.heap.page_allocator);
     derived_names = .init(std.heap.page_allocator);
