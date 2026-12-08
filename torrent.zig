@@ -3,6 +3,7 @@ const eql = std.mem.eql;
 pub const Platform = struct { id: []const u8, name: []const u8, aliases: []const []const u8, formats: []const []const u8, zip: bool = false };
 pub const platforms = [_]Platform{
     .{ .id = "ps2", .name = "PlayStation 2", .aliases = &.{ "playstation 2", "ps2" }, .formats = &.{ ".chd", ".iso", ".cso", ".zso", ".bin" } },
+    .{ .id = "psvita", .name = "PlayStation Vita", .aliases = &.{ "playstation vita", "ps vita", "psvita" }, .formats = &.{".psvita"}, .zip = true },
     .{ .id = "psx", .name = "PlayStation", .aliases = &.{ "playstation", "psx", "ps1" }, .formats = &.{ ".chd", ".iso", ".pbp" } },
     .{ .id = "gba", .name = "Game Boy Advance", .aliases = &.{ "game boy advance", "gba" }, .formats = &.{".gba"}, .zip = true },
     .{ .id = "snes", .name = "Super Nintendo", .aliases = &.{ "super nintendo", "super famicom", "snes" }, .formats = &.{ ".sfc", ".smc" }, .zip = true },
@@ -28,10 +29,17 @@ fn hasWords(haystack: []const u8, needle: []const u8) bool {
 }
 pub fn detect(a: std.mem.Allocator, path: []const u8, pack: []const u8) ![]const u8 {
     for ([_][]const u8{ std.fs.path.dirname(path) orelse "", pack }) |input| {
-        const lower = try std.ascii.allocLowerString(a, input);
-        for (platforms) |p| for (p.aliases) |alias| {
-            if (hasWords(lower, alias)) return p.id;
-        };
+        // A more specific nested directory is stronger evidence than its parent.
+        var folders = std.mem.splitBackwardsScalar(u8, input, '/');
+        while (folders.next()) |folder| {
+            const lower = try std.ascii.allocLowerString(a, folder);
+            for ([_][]const u8{ "playstation portable", "playstation 3", "playstation 4", "playstation 5", "psp", "ps3", "ps4", "ps5" }) |other| {
+                if (hasWords(lower, other)) return "";
+            }
+            for (platforms) |p| for (p.aliases) |alias| {
+                if (hasWords(lower, alias)) return p.id;
+            };
+        }
     }
     const ext = std.fs.path.extension(path);
     var match: ?[]const u8 = null;
@@ -145,4 +153,15 @@ pub fn torrentHash(a: std.mem.Allocator, data: []const u8) ![]const u8 {
     var hash: [20]u8 = undefined;
     std.crypto.hash.Sha1.hash(dict, &hash, .{});
     return a.dupe(u8, &std.fmt.bytesToHex(hash, .lower));
+}
+
+test "Vita paths never fall back to the first PlayStation" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqualStrings("psvita", try detect(a, "Minerva_Myrient/No-Intro/Sony - PlayStation Vita (PSN) (Content)/Example (Europe).zip", "Minerva_Myrient"));
+    try std.testing.expectEqualStrings("psvita", try detect(a, "PlayStation/PlayStation Vita/Example.zip", ""));
+    try std.testing.expectEqualStrings("", try detect(a, "Sony - PlayStation Portable/Example.zip", "Minerva_Myrient"));
+    try std.testing.expectEqualStrings("psx", try detect(a, "Redump/Sony - PlayStation/Example.zip", ""));
+    try std.testing.expectEqualStrings("ps2", try detect(a, "Redump/Sony - PlayStation 2/Example.zip", ""));
 }

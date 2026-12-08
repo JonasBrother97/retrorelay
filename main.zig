@@ -218,6 +218,22 @@ fn stopped(t: Torrent) bool {
     return std.mem.startsWith(u8, t.state, "stopped") or std.mem.startsWith(u8, t.state, "paused");
 }
 
+fn identifyPack(a: A, pack: Pack, entries: []const Game) !Pack {
+    if (pack.platform.len > 0 or entries.len == 0) return pack;
+    const folder = std.fs.path.dirname(entries[0].name) orelse return pack;
+    const platform = try media.detect(a, entries[0].name, "");
+    if (platform.len == 0) return pack;
+    for (entries) |game| if (!nested(folder, game.name)) return pack;
+    var identified = pack;
+    identified.platform = platform;
+    identified.name = std.fs.path.basename(folder);
+    return identified;
+}
+
+fn needsVitaInstall(platform: []const u8, name: []const u8) bool {
+    return eql(u8, platform, "psvita") and eqExt(name, ".zip");
+}
+
 fn stagePack(a: A, pack: Pack, t: Torrent) !void {
     if (!stopped(t) or !try owned(a, t)) return;
     const entries = try files(a, t.hash);
@@ -239,7 +255,7 @@ fn stagePack(a: A, pack: Pack, t: Torrent) !void {
     ready.pending = false;
     ready.name = t.name;
     ready.platform = try media.detect(a, "", t.name);
-    try savePack(ready);
+    try savePack(try identifyPack(a, ready, entries));
 }
 
 fn safeRelative(path: []const u8) bool {
@@ -477,6 +493,7 @@ fn extract(a: A, src: [:0]const u8, stage: [:0]const u8, platform: []const u8) !
 
 fn publish(a: A, job: Job, t: Torrent, game: Game, platform: []const u8) !void {
     const target = destinationFor(job.destination) orelse return error.InvalidDestination;
+    if (eql(u8, target.id, "batocera") and needsVitaInstall(platform, game.name)) return error.VitaInstallRequired;
     const parent = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ target.root, platform }, 0);
     _ = c.mkdir(parent.ptr, 0o755);
     if (!eql(u8, try real(a, parent), parent)) return error.UnsafePath;
@@ -572,6 +589,7 @@ fn explain(err: anyerror) []const u8 {
         error.DestinationExists, error.PublicationFailed => "Já existe um destino ou o HDD recusou a publicação. O jogo existente foi preservado.",
         error.InvalidZip, error.InvalidCue, error.MissingTrack, error.NoDiscImage => "O arquivo não contém uma imagem válida ou está faltando uma faixa do disco.",
         error.UnsafePath, error.DuplicateEntry, error.ArchiveLimit => "O ZIP ou seu caminho contém entradas incompatíveis com a importação.",
+        error.VitaInstallRequired => "O ZIP de Vita requer instalação no Vita3K. Use uma pasta genérica.",
         error.FileChanged => "O arquivo foi removido ou mudou no qBittorrent.",
         else => "Falha ao preparar o jogo. Confira o acesso ao HDD e tente novamente.",
     };
@@ -725,6 +743,7 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         const offset = std.fmt.parseInt(usize, parameter(conn, "offset"), 10) catch 0;
         if (term.len > 200 or offset > 100_000) return fail(a, conn, 400, "Busca inválida.");
         const all = files(a, hash) catch return fail(a, conn, 502, "Não consegui listar o pack no qBittorrent.");
+        const identified = identifyPack(a, pack, all) catch return c.MHD_NO;
         const needle = std.ascii.allocLowerString(a, term) catch return c.MHD_NO;
         var out: std.ArrayList(Game) = .empty;
         var total: usize = 0;
@@ -736,8 +755,8 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
             if (total >= offset and out.items.len < 35) {
                 var view = game;
                 view.name = leaf;
-                view.platform = if (pack.platform.len > 0) pack.platform else media.detect(a, game.name, pack.name) catch return c.MHD_NO;
-                view.action = if (view.platform.len == 0) "" else if (direct(game.name, view.platform)) "copy" else "extract";
+                view.platform = if (identified.platform.len > 0) identified.platform else media.detect(a, game.name, pack.name) catch return c.MHD_NO;
+                view.action = if (view.platform.len == 0) "" else if (needsVitaInstall(view.platform, game.name)) "vita_install" else if (direct(game.name, view.platform)) "copy" else "extract";
                 out.append(a, view) catch return c.MHD_NO;
             }
             total += 1;
@@ -748,7 +767,7 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
             save_path = t.save_path;
             break;
         };
-        return sendJson(a, conn, 200, .{ .items = out.items, .total = total, .next = if (offset + out.items.len < total) offset + out.items.len else null, .save_path = save_path, .pending = false });
+        return sendJson(a, conn, 200, .{ .items = out.items, .total = total, .next = if (offset + out.items.len < total) offset + out.items.len else null, .save_path = save_path, .pack_name = identified.name, .pending = false });
     }
     if (post and eql(u8, path, "/api/jobs")) {
         const hash = parameter(conn, "pack");
@@ -765,6 +784,8 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
             const selected = if (sent.len > 0) sent else detected;
             if (media.platform(selected) == null) return fail(a, conn, 400, "Escolha o console para este jogo.");
             if (!supported(game, selected)) return fail(a, conn, 400, "Formato incompatível com o console.");
+            if (eql(u8, destination.id, "batocera") and needsVitaInstall(selected, game.name))
+                return fail(a, conn, 400, "Este ZIP de Vita precisa passar pelo Vita3K. Escolha a pasta genérica.");
             putJob(hash, game, selected, destination.id) catch return fail(a, conn, 500, "Não consegui registrar a tarefa.");
             return sendJson(a, conn, 202, .{ .ok = true });
         }

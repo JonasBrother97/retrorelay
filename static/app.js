@@ -13,6 +13,7 @@ const selectedHere = () => [...selected.values()].filter(x => x.pack === search.
 const actionFor = (game, platform) => {
   if (!platform) return 'Escolha o console';
   const zip = /\.zip$/i.test(game.name);
+  if (platform === 'psvita' && zip) return 'Requer Vita3K';
   const playableZip = options.platforms.find(p => p.id === platform)?.zip;
   return zip && !playableZip ? 'Extrair' : 'Copiar direto';
 };
@@ -111,6 +112,8 @@ async function list(page = 0) {
       }, 6000);
       return;
     }
+    const packOption = [...$('pack').options].find(option => option.value === active.pack);
+    if (packOption && data.pack_name) packOption.text = data.pack_name;
     offset = page; nextOffset = data.next; loadedGames = data.items; savePath = data.save_path;
     renderGames(loadedGames,active);
     $('status').textContent = data.total ? `Mostrando ${offset + 1}–${offset + loadedGames.length} de ${data.total}` : 'Nenhum arquivo encontrado.';
