@@ -190,6 +190,7 @@ fn refreshNames() bool {
             continue;
         }
         rememberName(pack.hash, identified.name);
+        if (!eql(u8, identified.name, pack.name) or !eql(u8, identified.platform, pack.platform)) savePack(identified) catch {};
     }
     return complete;
 }
