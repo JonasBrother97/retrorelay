@@ -6,7 +6,7 @@ const ignored = new Set();
 const synced = new Set();
 let offset = 0, nextOffset = null, searchId = 0, metadataTimer, nameTimer;
 let search = {pack:'', term:'', status:'', region:''};
-let options, loadedGames = [], savePath = '', activeJobs = new Map(), packRoles = new Map();
+let options, loadedGames = [], savePath = '', activeJobs = new Map(), packRoles = new Map(), packPlatforms = new Map(), packConfigured = new Map();
 const bytes = value => new Intl.NumberFormat('pt-BR', {maximumFractionDigits:2})
   .format(value / (value < 1024 ** 3 ? 1024 ** 2 : 1024 ** 3)) + (value < 1024 ** 3 ? ' MiB' : ' GiB');
 const percent = value => new Intl.NumberFormat('pt-BR', {style:'percent', maximumFractionDigits:1}).format(value);
@@ -217,14 +217,21 @@ async function refreshJobs() {
   }
 }
 function updateRoleButton() {
-  const role = packRoles.get($('pack').value);
+  const hash = $('pack').value;
+  const role = packRoles.get(hash);
+  const configured = !!packConfigured.get(hash);
   $('toggle-role').textContent = role === 'companions' ? 'Marcar como jogos' : 'Marcar como updates/DLC';
+  $('toggle-role').disabled = configured;
+  $('pack-console').value = packPlatforms.get(hash) || '';
+  $('pack-console').disabled = configured;
   $('destination').disabled = role === 'companions';
   updateSelection();
 }
 async function loadPacks(prefer) {
   const packs = await api('/api/packs');
   packRoles = new Map(packs.map(p => [p.hash, p.role || 'games']));
+  packPlatforms = new Map(packs.map(p => [p.hash, p.platform || '']));
+  packConfigured = new Map(packs.map(p => [p.hash, !!p.configured]));
   const show = $('show-companions').checked;
   const active = prefer || $('pack').value;
   $('pack').replaceChildren();
@@ -307,6 +314,16 @@ $('pack').addEventListener('change',() => {
   search={...search,pack:$('pack').value,term:$('query').value.trim(),region:''};
   updateRoleButton();
   list();
+});
+$('pack-console').addEventListener('change',async () => {
+  const hash=$('pack').value;
+  if (!hash) return;
+  try {
+    await api('/api/packs/platform',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':'application/json'},body:JSON.stringify({hash,platform:$('pack-console').value})});
+    await loadPacks(hash);
+    if ($('pack').value) await list();
+    $('status').textContent='Console do pack atualizado.';
+  } catch (error) { $('status').textContent=error.message; }
 });
 $('show-companions').addEventListener('change',async () => {
   try { await loadPacks($('pack').value); if ($('pack').value) await list(); } catch (error) { $('status').textContent=error.message; }
@@ -432,6 +449,7 @@ $('send').addEventListener('click',async () => {
   try {
     options=await api('/api/options');
     for(const dest of options.destinations) if (!dest.hidden) $('destination').add(new Option(dest.label,dest.id));
+    for(const platform of options.platforms) $('pack-console').add(new Option(platform.name,platform.id));
     await loadPacks('');
     search.pack=$('pack').value;
     if (search.pack) await list();

@@ -311,6 +311,23 @@ def main():
             assert [g["index"] for g in active["items"]] == [12]
             assert {j["index"] for j in active["active"]} == {12}
             try:
+                req("/api/packs/platform", json.dumps(dict(hash=ps1, platform="ps3")).encode(), "application/json")
+            except HTTPError as exc:
+                assert exc.code == 409
+            else:
+                raise AssertionError("changed the console of a configured pack")
+            try:
+                req("/api/packs/platform", json.dumps(dict(hash=slow, platform="nope")).encode(), "application/json")
+            except HTTPError as exc:
+                assert exc.code == 400
+            else:
+                raise AssertionError("accepted an unknown console")
+            assert req("/api/packs/platform", json.dumps(dict(hash=slow, platform="ps3")).encode(), "application/json")["platform"] == "ps3"
+            assert next(p for p in req("/api/packs") if p["hash"] == slow)["platform"] == "ps3"
+            assert req("/api/packs/platform", json.dumps(dict(hash=slow, platform="snes")).encode(), "application/json")["ok"]
+            assert next(p for p in req("/api/packs") if p["hash"] == slow)["platform"] == "snes"
+            assert next(p for p in req("/api/packs") if p["hash"] == ps1)["configured"] is True
+            try:
                 req("/api/packs/remove", json.dumps(dict(hash=slow)).encode(), "application/json")
             except HTTPError as exc:
                 assert exc.code == 409

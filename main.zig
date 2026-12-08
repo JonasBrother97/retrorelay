@@ -3,7 +3,7 @@ const c = @import("bindings.zig");
 const media = @import("torrent.zig");
 const A = std.mem.Allocator;
 const eql = std.mem.eql;
-const Pack = struct { hash: []const u8, platform: []const u8, name: []const u8 = "", pending: bool = false, role: []const u8 = "games" };
+const Pack = struct { hash: []const u8, platform: []const u8, name: []const u8 = "", pending: bool = false, role: []const u8 = "games", configured: bool = false };
 const Destination = struct { id: []const u8, label: []const u8, root: []const u8, display: []const u8 = "", flat: bool = false, hidden: bool = false };
 const Torrent = struct { hash: []const u8, save_path: []const u8, state: []const u8, name: []const u8 = "", tags: []const u8 = "" };
 const Game = struct { index: u32, name: []const u8, progress: f64, priority: u8, size: u64, platform: []const u8 = "", action: []const u8 = "", kind: []const u8 = "" };
@@ -126,7 +126,11 @@ fn packsAt(a: A) ![]Pack {
     const s = try statement(db, "SELECT hash,platform,name,pending,role FROM packs ORDER BY rowid");
     defer _ = c.sqlite3_finalize(s);
     var out: std.ArrayList(Pack) = .empty;
-    try out.appendSlice(a, cfg.packs);
+    for (cfg.packs) |pack| {
+        var configured_pack = pack;
+        configured_pack.configured = true;
+        try out.append(a, configured_pack);
+    }
     while (true) {
         const result = c.sqlite3_step(s);
         if (result == c.SQLITE_DONE) break;
@@ -1031,7 +1035,7 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
     }
     const upload: *Upload = @ptrCast(@alignCast(context.*.?));
     if (upload_size.* != 0) {
-        const limit: usize = if (eql(u8, path, "/api/packs")) 32 * 1024 * 1024 else if (eql(u8, path, "/api/jobs") or eql(u8, path, "/api/packs/rename") or eql(u8, path, "/api/packs/remove") or eql(u8, path, "/api/packs/role")) 128 * 1024 else 0;
+        const limit: usize = if (eql(u8, path, "/api/packs")) 32 * 1024 * 1024 else if (eql(u8, path, "/api/jobs") or eql(u8, path, "/api/packs/rename") or eql(u8, path, "/api/packs/remove") or eql(u8, path, "/api/packs/role") or eql(u8, path, "/api/packs/platform")) 128 * 1024 else 0;
         if (!post or !sameOrigin(conn) or upload_size.* > limit or upload.bytes.items.len > limit - upload_size.*) {
             upload.rejected = true;
         } else if (!upload.rejected) {
@@ -1090,6 +1094,17 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         if (trimmed.len > 0 and cleanName(trimmed) == null) return fail(a, conn, 400, "Nome inválido.");
         setPackName(body.hash, trimmed) catch return fail(a, conn, 500, "Não consegui salvar o nome.");
         return sendJson(a, conn, 200, .{ .ok = true, .name = packLabel(body.hash, pack.name) });
+    }
+    if (post and eql(u8, path, "/api/packs/platform")) {
+        const Request = struct { hash: []const u8 = "", platform: []const u8 = "" };
+        const body = jsonParse(Request, a, upload.bytes.items) catch return fail(a, conn, 400, "Pedido de console inválido.");
+        if (!media.validHash(body.hash)) return fail(a, conn, 400, "Pack inválido.");
+        if (body.platform.len > 0 and media.platform(body.platform) == null) return fail(a, conn, 400, "Console inválido.");
+        for (cfg.packs) |configured_pack| if (eql(u8, configured_pack.hash, body.hash)) return fail(a, conn, 409, "Pack definido em RELAY_PACKS; o console vem da configuração.");
+        var pack = (packFor(a, body.hash) catch return fail(a, conn, 500, "Banco de packs indisponível.")) orelse return fail(a, conn, 404, "Pack não configurado.");
+        pack.platform = body.platform;
+        savePack(pack) catch return fail(a, conn, 500, "Não consegui salvar o console do pack.");
+        return sendJson(a, conn, 200, .{ .ok = true, .platform = body.platform });
     }
     if (post and eql(u8, path, "/api/packs/role")) {
         const Request = struct { hash: []const u8 = "", role: []const u8 = "" };
