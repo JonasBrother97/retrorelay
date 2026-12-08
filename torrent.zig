@@ -469,3 +469,16 @@ test "Bracket regions, patch tags and Vita update matching" {
     try std.testing.expectEqualStrings("dlc", try fileKind(a, "set/Angel [PCSE00881] [USA] [DLC-GALGUNWDLC001001].zip"));
     try std.testing.expect(try companionOf(a, "10 Second Ninja X (USA).zip", "10 Second Ninja X [PCSE00890] [USA] [PATCH] [v1.01] [NoNpDRM].zip"));
 }
+
+test "Thomas Was Alone matches its Vita update and DLC" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const base = "Minerva_Myrient/No-Intro/Unofficial - Sony - PlayStation Vita (NoNpDrm)/Thomas Was Alone (USA) (En,Fr,Es).zip";
+    const update = "Minerva_Myrient/Internet Archive/teamgt19/sony-playstation-vita-usa-full-set-nonpdrm-format-dlc-updates/Sony Playstation Vita [UPDATES]/Thomas Was Alone [PCSE00258] [USA] [PATCH] [v1.01] [NoNpDRM].zip";
+    const dlc = "Minerva_Myrient/Internet Archive/teamgt19/sony-playstation-vita-usa-full-set-nonpdrm-format-dlc-updates/Thomas Was Alone [PCSE00258] [USA] [DLC-THOMASWASALONEAC].zip";
+    try std.testing.expect(try companionOf(a, base, update));
+    try std.testing.expect(try companionOf(a, base, dlc));
+    try std.testing.expectEqualStrings("update", try fileKind(a, update));
+    try std.testing.expectEqualStrings("dlc", try fileKind(a, dlc));
+}
