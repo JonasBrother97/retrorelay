@@ -85,7 +85,7 @@ def main():
                     row = next(x for x in files[action["hash"][0]] if x["index"] == int(index))
                     row["priority"] = int(action["priority"][0])
             elif endpoint == "start":
-                assert action["hashes"] in ([ps1], [gba])
+                assert action["hashes"] in ([ps1], [gba], [psp])
                 for row in files[action["hashes"][0]]:
                     if row["priority"]:
                         row["progress"] = 1
@@ -119,6 +119,11 @@ def main():
         with zipfile.ZipFile(gba_path / "Example GBA.zip", "w") as z:
             z.writestr("game.gba", b"fixture")
         files[gba][0]["size"] = (gba_path / "Example GBA.zip").stat().st_size
+        psp_zip = root / "downloads/psp/Minerva_Myrient/Redump/Sony - PlayStation Portable/Example (Europe).zip"
+        psp_zip.parent.mkdir(parents=True)
+        with zipfile.ZipFile(psp_zip, "w") as z:
+            z.writestr("Example (Europe).iso", b"psp-fixture")
+        files[psp][0]["size"] = psp_zip.stat().st_size
         db = root / "relay.db"
         with sqlite3.connect(db) as conn:
             conn.execute("CREATE TABLE jobs(hash TEXT NOT NULL,idx INTEGER NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL,progress REAL NOT NULL,detail TEXT NOT NULL,UNIQUE(hash,idx))")
@@ -157,7 +162,8 @@ def main():
             wait_for(lambda: next(p for p in req("/api/packs") if p["hash"] == psp)["name"] == "Sony - PlayStation Portable")
             psp_results = req("/api/files?" + urlencode(dict(pack=psp)))
             assert psp_results["pack_name"] == "Sony - PlayStation Portable"
-            assert psp_results["items"][0]["platform"] == ""
+            assert psp_results["items"][0]["platform"] == "psp"
+            assert psp_results["items"][0]["action"] == "extract"
             try:
                 req("/api/packs", b"https://127.0.0.1/example.torrent")
             except HTTPError as exc:
@@ -199,20 +205,22 @@ def main():
             else:
                 raise AssertionError("PSN Vita ZIP accepted into the playable library")
             assert enqueue(vita, 8, "folder")["ok"]
+            assert enqueue(psp, 6)["ok"]
 
             def completed():
                 rows = {j["idx"]:j["state"] for j in req("/api/jobs")}
-                return rows == {9:"ready",1:"ready",4:"ready",5:"error",0:"ready",8:"ready"}
+                return rows == {9:"ready",1:"ready",4:"ready",5:"error",0:"ready",8:"ready",6:"ready"}
 
             wait_for(completed)
             assert (root / "roms/psx/Example (USA)/track.bin").read_bytes() == b"disc-fixture"
             assert (root / "roms/ps2/Example II/Example II.iso").read_bytes() == b"fixture-iso"
             assert (root / "generic/gba/Example GBA/Example GBA.zip").is_file()
             assert (root / "generic/psvita/Example (Europe)/Example (Europe).zip").read_bytes() == vita_path.read_bytes()
+            assert (root / "roms/psp/Example (Europe)/Example (Europe).iso").read_bytes() == b"psp-fixture"
             assert not (root / "roms/ps2/Unsafe").exists()
             assert files[ps1][1]["priority"] == 1 and archive.exists()
             assert [event[0] for event in mutations].count("add") == 2
-            print("PASS: migration, magnet metadata-only, torrent upload, per-file selection, PS1 extraction, PS2 ISO, ZIP passthrough, generic destination and write validation.")
+            print("PASS: migration, magnet metadata-only, torrent upload, per-file selection, PS1 extraction, PS2 ISO, PSP extraction, ZIP passthrough, generic destination and write validation.")
         finally:
             proc.terminate()
             proc.wait(timeout=5)
