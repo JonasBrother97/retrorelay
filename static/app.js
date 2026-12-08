@@ -365,7 +365,9 @@ async function loadPacks(prefer) {
   packPaths = new Map(packs.map(p => [p.hash, p.path || '']));
   packConfigured = new Map(packs.map(p => [p.hash, !!p.configured]));
   const show = $('show-companions').checked;
-  const active = prefer || $('pack').value;
+  let saved = '';
+  try { saved = localStorage.getItem('retrorelay.pack') || ''; } catch {}
+  const active = prefer || $('pack').value || saved;
   $('pack').replaceChildren(new Option('Todos os packs', ALL));
   let waiting = false;
   for (const pack of packs) {
@@ -377,6 +379,7 @@ async function loadPacks(prefer) {
   if (active === ALL || packs.some(p => p.hash === active && (p.role !== 'companions' || show))) $('pack').value = active;
   else if ($('pack').options.length > 1) $('pack').selectedIndex = 1;
   if (packs.length === 0) $('add-panel').open = true;
+  try { localStorage.setItem('retrorelay.pack', $('pack').value || ''); } catch {}
   updateRoleButton();
   clearTimeout(nameTimer);
   if (waiting) nameTimer = setTimeout(() => loadPacks($('pack').value).catch(() => {}), 5000);
@@ -444,6 +447,7 @@ $('search-form').addEventListener('submit',event => {
   list();
 });
 $('pack').addEventListener('change',() => {
+  try { localStorage.setItem('retrorelay.pack', $('pack').value); } catch {}
   $('region').replaceChildren(new Option('Todas',''));
   search={...search,pack:$('pack').value,term:$('query').value.trim(),region:''};
   updateRoleButton();
@@ -553,6 +557,7 @@ $('pack-console').addEventListener('change',async () => {
   } catch (error) { $('status').textContent=error.message; }
 });
 $('show-companions').addEventListener('change',async () => {
+  try { localStorage.setItem('retrorelay.showCompanions', $('show-companions').checked ? '1' : '0'); } catch {}
   try { await loadPacks($('pack').value); if ($('pack').value) await list(); } catch (error) { $('status').textContent=error.message; }
 });
 $('toggle-role').addEventListener('click',async () => {
@@ -675,6 +680,7 @@ $('send').addEventListener('click',async () => {
 });
 (async () => {
   try {
+    try { $('show-companions').checked = localStorage.getItem('retrorelay.showCompanions') === '1'; } catch {}
     options=await api('/api/options');
     for(const dest of options.destinations) if (!dest.hidden) $('destination').add(new Option(dest.label,dest.id));
     for(const platform of options.platforms) $('pack-console').add(new Option(platform.name,platform.id));
