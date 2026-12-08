@@ -118,10 +118,14 @@
 <h2 id="queue-title">Fila de importação</h2>
 <p class="meta">Acompanhe o processamento e cancele o que não quiser.</p>
 </div>
-<div class="chips" aria-label="Resumo da fila">
-<span class="chip" id="queue-active">0 ativos</span>
-<span class="chip" id="queue-ready">0 prontos</span>
-<span class="chip warn" id="queue-errors">0 erros</span>
+<div class="chips" role="group" aria-label="Filtrar a fila">
+<button type="button" class="chip queue-filter" data-filter="all" aria-pressed="true">Todos <span class="n" id="queue-count-all">0</span></button>
+<button type="button" class="chip queue-filter" data-filter="active" aria-pressed="false">Ativos <span class="n" id="queue-count-active">0</span></button>
+<button type="button" class="chip queue-filter" data-filter="queued" aria-pressed="false">Na fila <span class="n" id="queue-count-queued">0</span></button>
+<button type="button" class="chip queue-filter" data-filter="downloading" aria-pressed="false">Baixando <span class="n" id="queue-count-downloading">0</span></button>
+<button type="button" class="chip queue-filter" data-filter="preparing" aria-pressed="false">Preparando <span class="n" id="queue-count-preparing">0</span></button>
+<button type="button" class="chip queue-filter" data-filter="ready" aria-pressed="false">Prontos <span class="n" id="queue-count-ready">0</span></button>
+<button type="button" class="chip queue-filter warn" data-filter="error" aria-pressed="false">Erros <span class="n" id="queue-count-errors">0</span></button>
 </div>
 </header>
 <p id="queue-status" role="status" class="panel-status"></p>

@@ -335,6 +335,9 @@ def main():
             assert {(j["hash"], j["idx"]) for j in first_page} != {(j["hash"], j["idx"]) for j in second_page}
             summary = req("/api/jobs/summary")
             assert summary["total"] >= 5 and isinstance(summary["packs"], list)
+            assert all(j["state"] == "error" for j in req("/api/jobs?state=error"))
+            assert all(j["state"] == "ready" for j in req("/api/jobs?state=ready"))
+            assert all(j["state"] in ("queued","downloading","preparing") for j in req("/api/jobs?state=active"))
             assert (root / "roms/ps2/Example II/Example II.iso").read_bytes() == b"fixture-iso"
             imported = req("/api/packs/import", json.dumps(dict(hash=ps2)).encode(), "application/json")
             assert imported["ok"] and imported["count"] == 1

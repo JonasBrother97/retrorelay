@@ -924,43 +924,50 @@ fn jobs(a: A, active: bool) ![]Job {
     return readJobs(a, s);
 }
 
-fn jobsPage(a: A, offset: usize, limit: usize) ![]Job {
+fn jobsPage(a: A, filter: []const u8, offset: usize, limit: usize) ![]Job {
     const db = try openDb();
     defer _ = c.sqlite3_close(db);
-    const s = try statement(db, "SELECT * FROM jobs ORDER BY rowid DESC LIMIT ? OFFSET ?");
+    var s: *c.sqlite3_stmt = undefined;
+    if (filter.len == 0 or eql(u8, filter, "all")) {
+        s = try statement(db, "SELECT * FROM jobs ORDER BY rowid DESC LIMIT ? OFFSET ?");
+        _ = c.sqlite3_bind_int64(s, 1, @intCast(limit));
+        _ = c.sqlite3_bind_int64(s, 2, @intCast(offset));
+    } else if (eql(u8, filter, "active")) {
+        s = try statement(db, "SELECT * FROM jobs WHERE state IN ('queued','downloading','preparing') ORDER BY rowid DESC LIMIT ? OFFSET ?");
+        _ = c.sqlite3_bind_int64(s, 1, @intCast(limit));
+        _ = c.sqlite3_bind_int64(s, 2, @intCast(offset));
+    } else if (eql(u8, filter, "queued") or eql(u8, filter, "downloading") or eql(u8, filter, "preparing") or eql(u8, filter, "ready") or eql(u8, filter, "error")) {
+        s = try statement(db, "SELECT * FROM jobs WHERE state=? ORDER BY rowid DESC LIMIT ? OFFSET ?");
+        bind(s, 1, filter);
+        _ = c.sqlite3_bind_int64(s, 2, @intCast(limit));
+        _ = c.sqlite3_bind_int64(s, 3, @intCast(offset));
+    } else {
+        s = try statement(db, "SELECT * FROM jobs ORDER BY rowid DESC LIMIT ? OFFSET ?");
+        _ = c.sqlite3_bind_int64(s, 1, @intCast(limit));
+        _ = c.sqlite3_bind_int64(s, 2, @intCast(offset));
+    }
     defer _ = c.sqlite3_finalize(s);
-    _ = c.sqlite3_bind_int64(s, 1, @intCast(limit));
-    _ = c.sqlite3_bind_int64(s, 2, @intCast(offset));
     return readJobs(a, s);
 }
 
 const PackActive = struct { hash: []const u8, active: usize };
-const JobSummary = struct { active: usize, ready: usize, errors: usize, total: usize, packs: []const PackActive };
+const JobSummary = struct { active: usize, queued: usize, downloading: usize, preparing: usize, ready: usize, errors: usize, total: usize, packs: []const PackActive };
 
 fn jobSummary(a: A) !JobSummary {
     const db = try openDb();
     defer _ = c.sqlite3_close(db);
-    var summary = JobSummary{ .active = 0, .ready = 0, .errors = 0, .total = 0, .packs = &.{} };
+    var summary = JobSummary{ .active = 0, .queued = 0, .downloading = 0, .preparing = 0, .ready = 0, .errors = 0, .total = 0, .packs = &.{} };
     {
-        const s = try statement(db, "SELECT COUNT(*) FROM jobs");
+        const s = try statement(db, "SELECT state, COUNT(*) FROM jobs GROUP BY state");
         defer _ = c.sqlite3_finalize(s);
-        if (c.sqlite3_step(s) == c.SQLITE_ROW) summary.total = @intCast(c.sqlite3_column_int64(s, 0));
+        while (c.sqlite3_step(s) == c.SQLITE_ROW) {
+            const state = try col(a, s, 0);
+            const count: usize = @intCast(c.sqlite3_column_int64(s, 1));
+            if (eql(u8, state, "queued")) summary.queued = count else if (eql(u8, state, "downloading")) summary.downloading = count else if (eql(u8, state, "preparing")) summary.preparing = count else if (eql(u8, state, "ready")) summary.ready = count else if (eql(u8, state, "error")) summary.errors = count;
+            summary.total += count;
+        }
     }
-    {
-        const s = try statement(db, "SELECT COUNT(*) FROM jobs WHERE state IN ('queued','downloading','preparing')");
-        defer _ = c.sqlite3_finalize(s);
-        if (c.sqlite3_step(s) == c.SQLITE_ROW) summary.active = @intCast(c.sqlite3_column_int64(s, 0));
-    }
-    {
-        const s = try statement(db, "SELECT COUNT(*) FROM jobs WHERE state='ready'");
-        defer _ = c.sqlite3_finalize(s);
-        if (c.sqlite3_step(s) == c.SQLITE_ROW) summary.ready = @intCast(c.sqlite3_column_int64(s, 0));
-    }
-    {
-        const s = try statement(db, "SELECT COUNT(*) FROM jobs WHERE state='error'");
-        defer _ = c.sqlite3_finalize(s);
-        if (c.sqlite3_step(s) == c.SQLITE_ROW) summary.errors = @intCast(c.sqlite3_column_int64(s, 0));
-    }
+    summary.active = summary.queued + summary.downloading + summary.preparing;
     var packs: std.ArrayList(PackActive) = .empty;
     {
         const s = try statement(db, "SELECT hash, COUNT(*) FROM jobs WHERE state IN ('queued','downloading','preparing') GROUP BY hash");
@@ -1933,7 +1940,8 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
             if (limit_text.len > 0) limit = std.fmt.parseInt(usize, limit_text, 10) catch 250;
             if (limit == 0 or limit > 500) limit = 250;
             if (offset > 1_000_000) offset = 0;
-            return sendJson(a, conn, 200, jobsPage(a, offset, limit) catch return fail(a, conn, 500, "Banco de tarefas indisponível."));
+            const state = parameter(conn, "state");
+            return sendJson(a, conn, 200, jobsPage(a, state, offset, limit) catch return fail(a, conn, 500, "Banco de tarefas indisponível."));
         }
     }
     if (post and eql(u8, path, "/api/packs/rename")) {

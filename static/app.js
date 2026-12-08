@@ -218,27 +218,37 @@ async function enqueue(item,destination) {
     {method:'POST',headers:{'X-RetroRelay':'1'}});
 }
 let queueOffset = 0;
+let queueFilter = 'all';
 const QUEUE_PAGE = 20;
+const queueLabels = {all:'todos', active:'ativos', queued:'na fila', downloading:'baixando', preparing:'preparando', ready:'prontos', error:'erros'};
 async function refreshJobs() {
   try {
     const [summary, jobs] = await Promise.all([
       api('/api/jobs/summary'),
-      api('/api/jobs?' + new URLSearchParams({offset: queueOffset, limit: QUEUE_PAGE})),
+      api('/api/jobs?' + new URLSearchParams({state: queueFilter, offset: queueOffset, limit: QUEUE_PAGE})),
     ]);
     const activeCount = search.pack === ALL ? summary.active : ((summary.packs || []).find(p => p.hash === search.pack)?.active || 0);
     $('downloading-games').textContent = `Baixando (${activeCount})`;
     $('jobs').replaceChildren();
     $('badge').textContent = summary.active;
-    $('queue-active').textContent = `${summary.active || 0} ativo(s)`;
-    $('queue-ready').textContent = `${summary.ready || 0} pronto(s)`;
-    $('queue-errors').textContent = `${summary.errors || 0} erro(s)`;
-    $('queue-status').textContent = jobs.length ? '' : (queueOffset > 0 ? 'Voltando para a primeira página…' : 'Nada na fila.');
+    const counts = {
+      all: summary.total || 0, active: summary.active || 0, queued: summary.queued || 0,
+      downloading: summary.downloading || 0, preparing: summary.preparing || 0,
+      ready: summary.ready || 0, error: summary.errors || 0,
+    };
+    for (const [key, value] of Object.entries(counts)) {
+      const el = document.getElementById('queue-count-' + key);
+      if (el) el.textContent = value;
+    }
+    for (const chip of document.querySelectorAll('.queue-filter')) chip.setAttribute('aria-pressed', String(chip.dataset.filter === queueFilter));
+    $('queue-status').textContent = jobs.length ? '' : (queueOffset > 0 ? 'Voltando para a primeira página…' : `Nada em ${queueLabels[queueFilter] || 'fila'}.`);
     if (!jobs.length && queueOffset > 0) { queueOffset = Math.max(0, queueOffset - QUEUE_PAGE); return refreshJobs(); }
-    const pages = Math.max(1, Math.ceil(summary.total / QUEUE_PAGE));
+    const total = counts[queueFilter] ?? counts.all;
+    const pages = Math.max(1, Math.ceil(total / QUEUE_PAGE));
     const page = Math.floor(queueOffset / QUEUE_PAGE) + 1;
-    $('queue-page').textContent = `Página ${page} de ${pages} · ${summary.total} job(s)`;
+    $('queue-page').textContent = `Página ${page} de ${pages} · ${total} job(s)`;
     $('queue-prev').disabled = queueOffset === 0;
-    $('queue-next').disabled = queueOffset + QUEUE_PAGE >= summary.total;
+    $('queue-next').disabled = queueOffset + QUEUE_PAGE >= total;
     for (const job of jobs) {
       const caption = stateNames[job.state] + (job.state === 'downloading' ? ' · ' + percent(job.progress) : '');
       const view = row(job.name.split('/').pop(), [options?.destinations.find(x => x.id === job.destination)?.label,job.detail].filter(Boolean).join(' · '));
@@ -704,6 +714,14 @@ if ('IntersectionObserver' in window) {
     for (const entry of entries) if (entry.isIntersecting) setTab(entry.target.id);
   }, { rootMargin: '-45% 0px -50% 0px', threshold: 0 });
   for (const section of tabSections) observer.observe(section);
+}
+for (const chip of document.querySelectorAll('.queue-filter')) {
+  chip.addEventListener('click', () => {
+    queueFilter = chip.dataset.filter || 'all';
+    queueOffset = 0;
+    for (const other of document.querySelectorAll('.queue-filter')) other.setAttribute('aria-pressed', String(other === chip));
+    refreshJobs();
+  });
 }
 $('queue-prev').addEventListener('click',() => { queueOffset = Math.max(0, queueOffset - QUEUE_PAGE); refreshJobs(); });
 $('queue-next').addEventListener('click',() => { queueOffset += QUEUE_PAGE; refreshJobs(); });

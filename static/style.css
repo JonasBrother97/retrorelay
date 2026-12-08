@@ -129,13 +129,21 @@ h1 {
 .panel-status:empty { display: none; }
 .chips { display: flex; gap: 6px; flex-wrap: wrap; }
 .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
   padding: 4px 10px;
   border: 1px solid var(--line);
   border-radius: 999px;
+  background: transparent;
   color: var(--muted);
   font-size: .75rem;
 }
+.chip .n { font-variant-numeric: tabular-nums; opacity: .7; }
+.chip[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: rgba(226, 187, 121, .12); }
 .chip.warn { border-color: rgba(255, 210, 138, .3); color: var(--warning); }
+.chip.warn[aria-pressed="true"] { border-color: var(--warning); background: rgba(255, 210, 138, .1); }
 
 /* Add panel */
 .add-panel { padding: 0; overflow: hidden; }
