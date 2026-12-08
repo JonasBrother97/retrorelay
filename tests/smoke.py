@@ -35,6 +35,8 @@ def main():
     saturn = "7" * 40
     slow = "8" * 40
     companion = "c" * 40
+    vita_upd = "d" * 40
+    xbox_upd = "e" * 40
     vita_game = "No-Intro/Sony - PlayStation Vita (PSN) (Content)/Example (Europe).zip"
     files = {
         ps1: [dict(index=1, name="pack/Example (USA).zip", progress=0, priority=0, size=0),
@@ -47,12 +49,15 @@ def main():
         vita: [dict(index=8,name=vita_game,progress=1,priority=1,size=0)],
         psp: [dict(index=6, name="Minerva_Myrient/Redump/Sony - PlayStation Portable/Example (Europe).zip", progress=0, priority=0, size=12),
               dict(index=7, name="Minerva_Myrient/Redump/Sony - PlayStation Portable/Example II (USA).zip", progress=0, priority=0, size=13)],
-        xbox360: [dict(index=10, name="Minerva_Myrient/Redump/Microsoft - Xbox 360/Example (USA).zip", progress=0, priority=0, size=14)],
+        xbox360: [dict(index=10, name="Minerva_Myrient/Redump/Microsoft - Xbox 360/Example (USA).zip", progress=1, priority=0, size=14)],
         saturn: [dict(index=11, name="Redump/Sega - Saturn/Example (USA).zip", progress=0, priority=0, size=0)],
         slow: [dict(index=12, name="Slow/Example.zip", progress=0.5, priority=1, size=100)],
         companion: [dict(index=20, name="pack/Example (USA) [UPD].zip", progress=0, priority=0, size=0),
                     dict(index=21, name="pack/Example (USA) [DLC].zip", progress=0, priority=0, size=0),
                     dict(index=22, name="pack/Other (USA) [UPD].zip", progress=0, priority=0, size=0)],
+        vita_upd: [dict(index=30, name="Vita/Example (Europe) [PATCH] [v1.01] [NoNpDRM].zip", progress=1, priority=1, size=0),
+                   dict(index=31, name="Vita/Example (Europe) [DLC-DLC00001].zip", progress=1, priority=1, size=0)],
+        xbox_upd: [dict(index=40, name="Xbox/Example (USA) [Title Update] [v5].zip", progress=1, priority=1, size=0)],
     }
     torrents = {
         ps1: dict(hash=ps1, name="Sony PlayStation", state="stoppedDL", save_path="/downloads/torrents/ps1"),
@@ -64,6 +69,8 @@ def main():
     torrents[saturn] = dict(hash=saturn, name="Minerva_Myrient", state="stoppedDL", save_path="/downloads/torrents/saturn")
     torrents[slow] = dict(hash=slow, name="Slow", state="uploading", save_path="/downloads/torrents/slow")
     torrents[companion] = dict(hash=companion, name="Minerva_Myrient", state="stoppedDL", save_path="/downloads/torrents/companion")
+    torrents[vita_upd] = dict(hash=vita_upd, name="Vita Updates", state="uploading", save_path="/downloads/torrents/vita-upd")
+    torrents[xbox_upd] = dict(hash=xbox_upd, name="Xbox Updates", state="uploading", save_path="/downloads/torrents/xbox-upd")
     mutations = []
 
     class Qbit(BaseHTTPRequestHandler):
@@ -129,9 +136,27 @@ def main():
         gba_path = root / "downloads/retrorelay" / gba[:12]
         vita_path = root / "downloads/vita" / vita_game
         vita_path.parent.mkdir(parents=True)
-        vita_path.write_bytes(b"vita fixture")
+        with zipfile.ZipFile(vita_path, "w") as z:
+            z.writestr("PCSE00005/eboot.bin", b"vita-fixture")
+            z.writestr("PCSE00005/sce_sys/param.sfo", b"sfo")
         files[vita][0]["size"] = vita_path.stat().st_size
-        for p in [root / "downloads/ps1/pack", root / "downloads/ps2", root / "roms/psx", root / "roms/ps2", root / "generic", gba_path]:
+        vita_upd_dir = root / "downloads/vita-upd/Vita"
+        vita_upd_dir.mkdir(parents=True)
+        patch_zip = vita_upd_dir / "Example (Europe) [PATCH] [v1.01] [NoNpDRM].zip"
+        with zipfile.ZipFile(patch_zip, "w") as z:
+            z.writestr("patch/PCSE00005/sce_sys/param.sfo", b"patch")
+        files[vita_upd][0]["size"] = patch_zip.stat().st_size
+        dlc_zip = vita_upd_dir / "Example (Europe) [DLC-DLC00001].zip"
+        with zipfile.ZipFile(dlc_zip, "w") as z:
+            z.writestr("addcont/PCSE00005/DLC00001/data.bin", b"dlc")
+        files[vita_upd][1]["size"] = dlc_zip.stat().st_size
+        xbox_upd_dir = root / "downloads/xbox-upd/Xbox"
+        xbox_upd_dir.mkdir(parents=True)
+        xbox_zip = xbox_upd_dir / "Example (USA) [Title Update] [v5].zip"
+        with zipfile.ZipFile(xbox_zip, "w") as z:
+            z.writestr("4D530910/TU_00000005", b"title-update")
+        files[xbox_upd][0]["size"] = xbox_zip.stat().st_size
+        for p in [root / "downloads/ps1/pack", root / "downloads/ps2", root / "roms/psx", root / "roms/ps2", root / "generic", gba_path, root / "saves"]:
             p.mkdir(parents=True)
         archive = root / "downloads/ps1/pack/Example (USA).zip"
         with zipfile.ZipFile(archive, "w") as z:
@@ -173,9 +198,12 @@ def main():
             conn.execute("INSERT INTO packs(hash,platform,name,pending) VALUES(?,?,'',0)", (saturn, ""))
             conn.execute("INSERT INTO packs(hash,platform,name,pending) VALUES(?,?,'Slow',0)", (slow, "snes"))
             conn.execute("INSERT INTO packs(hash,platform,name,pending,role) VALUES(?,?,'PS1 Updates',0,'companions')", (companion, "psx"))
+            conn.execute("INSERT INTO packs(hash,platform,name,pending,role) VALUES(?,?,'Vita Updates',0,'companions')", (vita_upd, "psvita"))
+            conn.execute("INSERT INTO packs(hash,platform,name,pending,role) VALUES(?,?,'Xbox Updates',0,'companions')", (xbox_upd, "xbox360"))
         port = available_port()
         env = dict(os.environ, QBIT_URL=f"http://127.0.0.1:{client.server_port}", QBIT_API_KEY="fixture",
             RELAY_DB=str(db), PORT=str(port), DOWNLOADS_DIR=str(root / "downloads"), BATOCERA_ROMS_DIR=str(root / "roms"),
+            BATOCERA_SAVES_DIR=str(root / "saves"),
             RELAY_PACKS=json.dumps([dict(hash=ps1, platform="psx"), dict(hash=ps2, platform="ps2")]),
             RELAY_DESTINATIONS=json.dumps([dict(id="folder", label="Generic", root=str(root / "generic"))]),
             UPDATES_DIR=str(root / "updates"))
@@ -287,7 +315,7 @@ def main():
 
             def completed():
                 rows = {j["idx"]:j["state"] for j in req("/api/jobs")}
-                return rows == {9:"ready",1:"ready",4:"ready",5:"error",0:"ready",8:"ready",6:"ready",11:"ready",20:"ready",21:"ready"}
+                return rows == {9:"ready",1:"ready",4:"ready",5:"error",0:"ready",8:"ready",6:"ready",11:"ready",20:"ready",21:"ready",30:"ready",31:"ready"}
 
             wait_for(completed)
             assert (root / "roms/psx/Example (USA)/track.bin").read_bytes() == b"disc-fixture"
@@ -295,9 +323,9 @@ def main():
             gba_out = root / "generic/gba/Example GBA/Example GBA.zip"
             assert gba_out.is_file()
             assert os.stat(gba_out).st_ino == os.stat(gba_path / "Example GBA.zip").st_ino
-            vita_out = root / "roms/psvita/Example (Europe)/Example (Europe).zip"
-            assert vita_out.read_bytes() == vita_path.read_bytes()
-            assert os.stat(vita_out).st_ino == os.stat(vita_path).st_ino
+            assert (root / "saves/psvita/ux0/app/PCSE00005/eboot.bin").read_bytes() == b"vita-fixture"
+            assert (root / "roms/psvita/Example (Europe) [PCSE00005].psvita").read_bytes() == b"PCSE00005"
+            assert not (root / "roms/psvita/Example (Europe)").exists()
             assert (root / "roms/psp/Example (Europe)/Example (Europe).iso").read_bytes() == b"psp-fixture"
             assert (root / "updates/psx/Example (USA) [UPD].zip").read_bytes() == b"update"
             assert (root / "updates/psx/Example (USA) [DLC].zip").read_bytes() == b"dlc"
@@ -312,6 +340,19 @@ def main():
             assert not any(j["hash"] == ps2 and j["idx"] == 4 for j in req("/api/jobs"))
             assert req("/api/games/remove", json.dumps(dict(hash=companion, idx=21)).encode(), "application/json")["ok"]
             assert not (root / "updates/psx/Example (USA) [DLC].zip").exists()
+            assert req("/api/games/remove", json.dumps(dict(hash=vita, idx=8)).encode(), "application/json")["ok"]
+            assert not (root / "saves/psvita/ux0/app/PCSE00005").exists()
+            assert not (root / "roms/psvita/Example (Europe) [PCSE00005].psvita").exists()
+            vit = req("/api/packs/updates", json.dumps(dict(hash=vita)).encode(), "application/json")
+            assert vit["ok"] and vit["added"] == 0
+            assert (root / "saves/psvita/ux0/patch/PCSE00005/sce_sys/param.sfo").read_bytes() == b"patch"
+            assert (root / "saves/psvita/ux0/addcont/PCSE00005/DLC00001/data.bin").read_bytes() == b"dlc"
+            assert not (root / "updates/psvita").exists()
+            xb = req("/api/packs/updates", json.dumps(dict(hash=xbox360)).encode(), "application/json")
+            assert xb["ok"] and xb["added"] == 1
+            wait_for(lambda: any(j["hash"] == xbox_upd and j["state"] == "ready" for j in req("/api/jobs")))
+            assert (root / "saves/xbox360/0000000000000000/4D530910/000B0000/TU_00000005").read_bytes() == b"title-update"
+            assert not (root / "updates/xbox360").exists()
             missing = req("/api/packs/updates", json.dumps(dict(hash=ps1)).encode(), "application/json")
             assert missing["ok"] and missing["added"] == 1
             assert (root / "roms/saturn/Example (USA)/Disc.cue").is_file()

@@ -23,6 +23,8 @@ const Config = struct {
     db: [:0]const u8,
     names: [:0]const u8,
     link: bool,
+    saves: []const u8,
+    saves_display: []const u8,
 };
 var cfg: Config = undefined;
 var add_lock: c.pthread_mutex_t = undefined;
@@ -184,7 +186,7 @@ fn removeTree(a: A, path: [:0]const u8) !void {
 fn removePublished(a: A, hash: []const u8) !void {
     const db = try openDb();
     defer _ = c.sqlite3_close(db);
-    const s = try statement(db, "SELECT name,platform,destination FROM jobs WHERE hash=? AND state='ready'");
+    const s = try statement(db, "SELECT name,platform,destination,detail FROM jobs WHERE hash=? AND state='ready'");
     defer _ = c.sqlite3_finalize(s);
     bind(s, 1, hash);
     while (true) {
@@ -194,13 +196,19 @@ fn removePublished(a: A, hash: []const u8) !void {
         const name = try col(a, s, 0);
         const platform = try col(a, s, 1);
         const destination = try col(a, s, 2);
-        try removeOutput(a, name, platform, destination);
+        const detail = try col(a, s, 3);
+        try removeOutput(a, name, platform, destination, detail);
     }
 }
 
-fn removeOutput(a: A, name: []const u8, platform: []const u8, destination: []const u8) !void {
+fn removeOutput(a: A, name: []const u8, platform: []const u8, destination: []const u8, detail: []const u8) !void {
     const target = destinationFor(destination) orelse return;
     if (!safeRelative(platform)) return;
+    if (detail.len > 0) {
+        try removePublishedPath(a, detail);
+        const base = std.fs.path.basename(detail);
+        if (eql(u8, platform, "psvita") and isTitleId(base)) try removeVitaMarker(a, base);
+    }
     var info: c.struct_stat = undefined;
     if (target.flat) {
         const base = std.fs.path.basename(name);
@@ -229,10 +237,152 @@ fn removeOutput(a: A, name: []const u8, platform: []const u8, destination: []con
     try removeTree(a, path);
 }
 
+fn isDirectory(path: [:0]const u8) bool {
+    var info: c.struct_stat = undefined;
+    if (c.lstat(path.ptr, &info) != 0) return false;
+    return (info.st_mode & c.S_IFMT) == c.S_IFDIR;
+}
+
+fn ensureDir(path: [:0]const u8) !void {
+    if (c.mkdir(path.ptr, 0o755) == 0) return;
+    if (!isDirectory(path)) return error.WriteFailed;
+}
+
+fn ensureNested(a: A, root: []const u8, rel: []const u8) ![:0]const u8 {
+    const base = try std.fmt.allocPrintSentinel(a, "{s}", .{root}, 0);
+    try mkdirDir(a, base, rel);
+    const path = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ root, rel }, 0);
+    try ensureDir(path);
+    return path;
+}
+
+fn dirNames(a: A, path: [:0]const u8) !std.ArrayList([]const u8) {
+    var out: std.ArrayList([]const u8) = .empty;
+    const dir = c.opendir(path.ptr) orelse return out;
+    defer _ = c.closedir(dir);
+    while (c.readdir(dir)) |entry| {
+        const name = std.mem.sliceTo(&entry.*.d_name, 0);
+        if (eql(u8, name, ".") or eql(u8, name, "..")) continue;
+        try out.append(a, try a.dupe(u8, name));
+    }
+    return out;
+}
+
+fn removePath(a: A, path: [:0]const u8) !void {
+    if (isDirectory(path)) {
+        try removeTree(a, path);
+        return;
+    }
+    _ = c.unlink(path.ptr);
+}
+
+fn replacePath(a: A, src: [:0]const u8, dest: [:0]const u8) !void {
+    try removePath(a, dest);
+    if (c.rename(src.ptr, dest.ptr) != 0) return error.PublicationFailed;
+}
+
+fn moveChildren(a: A, src: [:0]const u8, dest: [:0]const u8) !void {
+    try ensureDir(dest);
+    const names = try dirNames(a, src);
+    for (names.items) |name| {
+        if (!safeRelative(name)) return error.UnsafePath;
+        const from = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ src, name }, 0);
+        const to = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ dest, name }, 0);
+        try replacePath(a, from, to);
+    }
+}
+
+fn isTitleId(name: []const u8) bool {
+    if (name.len != 9) return false;
+    for (name[0..4]) |ch| if (ch < 'A' or ch > 'Z') return false;
+    for (name[4..9]) |ch| if (ch < '0' or ch > '9') return false;
+    return true;
+}
+
+fn isHexId(name: []const u8) bool {
+    if (name.len != 8) return false;
+    for (name) |ch| if (!((ch >= '0' and ch <= '9') or (ch >= 'A' and ch <= 'F'))) return false;
+    return true;
+}
+
+fn le16(buffer: []const u8, offset: usize) u16 {
+    return @as(u16, buffer[offset]) | (@as(u16, buffer[offset + 1]) << 8);
+}
+
+fn le32(buffer: []const u8, offset: usize) u32 {
+    return @as(u32, buffer[offset]) | (@as(u32, buffer[offset + 1]) << 8) | (@as(u32, buffer[offset + 2]) << 16) | (@as(u32, buffer[offset + 3]) << 24);
+}
+
+fn sfoTitleId(a: A, dir: [:0]const u8) !?[]const u8 {
+    const path = try std.fmt.allocPrintSentinel(a, "{s}/sce_sys/param.sfo", .{dir}, 0);
+    const fd = c.open(path.ptr, c.O_RDONLY | c.O_NOFOLLOW);
+    if (fd < 0) return null;
+    defer _ = c.close(fd);
+    var buffer: [8192]u8 = undefined;
+    const read = c.read(fd, &buffer, buffer.len);
+    if (read < 20) return null;
+    const data = buffer[0..@intCast(read)];
+    if (le32(data, 0) != 0x46535000) return null;
+    const key_start = @as(usize, le32(data, 8));
+    const data_start = @as(usize, le32(data, 12));
+    const count = @as(usize, le16(data, 16));
+    var i: usize = 0;
+    while (i < count and 20 + i * 16 + 16 <= data.len) : (i += 1) {
+        const entry = data[20 + i * 16 ..][0..16];
+        const key_off = @as(usize, le16(entry, 0));
+        const length = @as(usize, le32(entry, 4));
+        const value_off = @as(usize, le32(entry, 12));
+        const key_pos = key_start + key_off;
+        if (key_pos >= data.len) continue;
+        const key_end = std.mem.indexOfScalarPos(u8, data, key_pos, 0) orelse continue;
+        if (!eql(u8, data[key_pos..key_end], "TITLE_ID")) continue;
+        const start = data_start + value_off;
+        if (length != 9 or start + length > data.len) return null;
+        const value = data[start .. start + length];
+        if (!isTitleId(value)) return null;
+        return try a.dupe(u8, value);
+    }
+    return null;
+}
+
+fn realFromDisplay(a: A, text: []const u8) !?[]const u8 {
+    for (cfg.destinations) |target| {
+        if (target.display.len == 0) continue;
+        if (eql(u8, target.display, text) or nested(target.display, text))
+            return try std.fmt.allocPrint(a, "{s}{s}", .{ target.root, text[target.display.len..] });
+    }
+    if (cfg.saves.len > 0 and cfg.saves_display.len > 0 and (eql(u8, cfg.saves_display, text) or nested(cfg.saves_display, text)))
+        return try std.fmt.allocPrint(a, "{s}{s}", .{ cfg.saves, text[cfg.saves_display.len..] });
+    return null;
+}
+
+fn removePublishedPath(a: A, text: []const u8) !void {
+    const path = try realFromDisplay(a, text) orelse return;
+    const target_path = try a.dupeSentinel(u8, path, 0);
+    for (cfg.destinations) |target| {
+        if (eql(u8, target.root, target_path) or !nested(target.root, target_path)) continue;
+        try removePath(a, target_path);
+        return;
+    }
+    if (cfg.saves.len > 0 and !eql(u8, cfg.saves, target_path) and nested(cfg.saves, target_path)) try removePath(a, target_path);
+}
+
+fn removeVitaMarker(a: A, title: []const u8) !void {
+    const roms = (destinationFor("batocera") orelse return).root;
+    const dir_path = try std.fmt.allocPrintSentinel(a, "{s}/psvita", .{roms}, 0);
+    const names = try dirNames(a, dir_path);
+    const needle = try std.fmt.allocPrint(a, "[{s}]", .{title});
+    for (names.items) |name| {
+        if (!eqExt(name, ".psvita") or std.mem.indexOf(u8, name, needle) == null) continue;
+        const path = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ dir_path, name }, 0);
+        _ = c.unlink(path.ptr);
+    }
+}
+
 fn removeGame(a: A, hash: []const u8, idx: u32) !void {
     const db = try openDb();
     defer _ = c.sqlite3_close(db);
-    const s = try statement(db, "SELECT name,platform,destination,state FROM jobs WHERE hash=? AND idx=?");
+    const s = try statement(db, "SELECT name,platform,destination,state,detail FROM jobs WHERE hash=? AND idx=?");
     bind(s, 1, hash);
     _ = c.sqlite3_bind_int64(s, 2, idx);
     var active = false;
@@ -253,7 +403,8 @@ fn removeGame(a: A, hash: []const u8, idx: u32) !void {
         const name = try col(a, s, 0);
         const platform = try col(a, s, 1);
         const destination = try col(a, s, 2);
-        try removeOutput(a, name, platform, destination);
+        const detail = try col(a, s, 4);
+        try removeOutput(a, name, platform, destination, detail);
     }
     _ = c.sqlite3_finalize(s);
     if (active) return error.ActiveJob;
@@ -265,14 +416,14 @@ fn removeGame(a: A, hash: []const u8, idx: u32) !void {
     if (c.sqlite3_step(d) != c.SQLITE_DONE) return error.Database;
 }
 
-const Reprocess = struct { name: []const u8, platform: []const u8, destination: []const u8, state: []const u8 };
+const Reprocess = struct { name: []const u8, platform: []const u8, destination: []const u8, state: []const u8, detail: []const u8 };
 
 fn collectJobs(a: A, db: *c.sqlite3, hash: []const u8, idx: ?u32) !std.ArrayList(Reprocess) {
     var out: std.ArrayList(Reprocess) = .empty;
     const s = if (idx) |_|
-        try statement(db, "SELECT name,platform,destination,state FROM jobs WHERE hash=? AND idx=?")
+        try statement(db, "SELECT name,platform,destination,state,detail FROM jobs WHERE hash=? AND idx=?")
     else
-        try statement(db, "SELECT name,platform,destination,state FROM jobs WHERE hash=?");
+        try statement(db, "SELECT name,platform,destination,state,detail FROM jobs WHERE hash=?");
     defer _ = c.sqlite3_finalize(s);
     bind(s, 1, hash);
     if (idx) |id| _ = c.sqlite3_bind_int64(s, 2, id);
@@ -280,7 +431,7 @@ fn collectJobs(a: A, db: *c.sqlite3, hash: []const u8, idx: ?u32) !std.ArrayList
         const result = c.sqlite3_step(s);
         if (result == c.SQLITE_DONE) break;
         if (result != c.SQLITE_ROW) return error.Database;
-        try out.append(a, .{ .name = try col(a, s, 0), .platform = try col(a, s, 1), .destination = try col(a, s, 2), .state = try col(a, s, 3) });
+        try out.append(a, .{ .name = try col(a, s, 0), .platform = try col(a, s, 1), .destination = try col(a, s, 2), .state = try col(a, s, 3), .detail = try col(a, s, 4) });
     }
     return out;
 }
@@ -297,7 +448,7 @@ fn reprocessJobs(a: A, hash: []const u8, idx: ?u32, strict: bool) !usize {
     var count: usize = 0;
     for (entries.items) |job| {
         if (eql(u8, job.state, "queued") or eql(u8, job.state, "downloading") or eql(u8, job.state, "preparing")) continue;
-        if (eql(u8, job.state, "ready")) try removeOutput(a, job.name, job.platform, job.destination);
+        if (eql(u8, job.state, "ready")) try removeOutput(a, job.name, job.platform, job.destination, job.detail);
         count += 1;
     }
     if (idx) |id| {
@@ -923,11 +1074,24 @@ fn localPath(a: A, t: Torrent, game: Game) ![:0]const u8 {
 
 fn publishFlat(a: A, job: Job, t: Torrent, game: Game, target: Destination, platform: []const u8) !void {
     if (!safeRelative(platform)) return error.UnsafePath;
+    const file_name = std.fs.path.basename(game.name);
+    if (!safeRelative(file_name)) return error.UnsafePath;
+    if (cfg.saves.len > 0 and eqExt(file_name, ".zip")) {
+        if (eql(u8, platform, "psvita")) return publishVitaCompanion(a, job, t, game);
+        if (eql(u8, platform, "xbox360")) {
+            const done = blk: {
+                publishXboxCompanion(a, job, t, game) catch |err| switch (err) {
+                    error.UnsupportedLayout => break :blk false,
+                    else => return err,
+                };
+                break :blk true;
+            };
+            if (done) return;
+        }
+    }
     const parent = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ target.root, platform }, 0);
     _ = c.mkdir(parent.ptr, 0o755);
     if (!eql(u8, try real(a, parent), parent)) return error.UnsafePath;
-    const file_name = std.fs.path.basename(game.name);
-    if (!safeRelative(file_name)) return error.UnsafePath;
     const dest = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ parent, file_name }, 0);
     const location = try std.fmt.allocPrint(a, "{s}/{s}/{s}", .{ target.display, platform, file_name });
     var st: c.struct_stat = undefined;
@@ -1032,9 +1196,146 @@ fn extractTree(a: A, src: [:0]const u8, dest: [:0]const u8) !void {
     }
 }
 
+fn stageDir(a: A, root: []const u8, sub: []const u8, job: Job) ![:0]const u8 {
+    const base = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ root, sub }, 0);
+    try ensureDir(base);
+    const stage = try std.fmt.allocPrintSentinel(a, "{s}/.retrorelay-{s}-{d}.tmp", .{ base, job.hash, job.idx }, 0);
+    try removePath(a, stage);
+    try ensureDir(stage);
+    return stage;
+}
+
+fn publishVitaGame(a: A, job: Job, t: Torrent, game: Game, target: Destination) !void {
+    const local = try localPath(a, t, game);
+    const stage = try stageDir(a, cfg.saves, "psvita", job);
+    defer removePath(a, stage) catch {};
+    update(job, "preparing", 1, "");
+    try extractTree(a, local, stage);
+    const names = try dirNames(a, stage);
+    var title: []const u8 = "";
+    var root_title = false;
+    if (names.items.len == 1 and isTitleId(names.items[0])) {
+        const candidate = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ stage, names.items[0] }, 0);
+        if (isDirectory(candidate)) {
+            title = names.items[0];
+            root_title = true;
+        }
+    }
+    if (title.len == 0) title = (try sfoTitleId(a, stage)) orelse return error.UnsupportedLayout;
+    const app = try ensureNested(a, cfg.saves, "psvita/ux0/app");
+    const dest = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ app, title }, 0);
+    if (root_title) {
+        const src = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ stage, title }, 0);
+        try replacePath(a, src, dest);
+    } else {
+        try removePath(a, dest);
+        try ensureDir(dest);
+        try moveChildren(a, stage, dest);
+    }
+    const roms = try ensureNested(a, target.root, "psvita");
+    const marker_name = try std.fmt.allocPrintSentinel(a, "{s} [{s}].psvita", .{ std.fs.path.stem(std.fs.path.basename(game.name)), title }, 0);
+    const marker = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ roms, marker_name }, 0);
+    _ = c.unlink(marker.ptr);
+    {
+        const out = try outputFile(marker);
+        defer _ = c.close(out);
+        try writeAll(out, title);
+    }
+    const location = try std.fmt.allocPrint(a, "{s}/psvita/ux0/app/{s}", .{ cfg.saves_display, title });
+    update(job, "ready", 1, location);
+}
+
+fn publishVitaCompanion(a: A, job: Job, t: Torrent, game: Game) !void {
+    const local = try localPath(a, t, game);
+    const stage = try stageDir(a, cfg.saves, "psvita", job);
+    defer removePath(a, stage) catch {};
+    update(job, "preparing", 1, "");
+    try extractTree(a, local, stage);
+    const kind = media.fileKind(a, job.name) catch "update";
+    var location: []const u8 = "";
+    const patch_dir = try std.fmt.allocPrintSentinel(a, "{s}/patch", .{stage}, 0);
+    if (isDirectory(patch_dir)) {
+        const titles = try dirNames(a, patch_dir);
+        for (titles.items) |title| {
+            if (!isTitleId(title)) return error.UnsupportedLayout;
+            const parent = try ensureNested(a, cfg.saves, "psvita/ux0/patch");
+            const src = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ patch_dir, title }, 0);
+            const dest = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ parent, title }, 0);
+            try replacePath(a, src, dest);
+            if (location.len == 0) location = try std.fmt.allocPrint(a, "{s}/psvita/ux0/patch/{s}", .{ cfg.saves_display, title });
+        }
+    }
+    const addcont_dir = try std.fmt.allocPrintSentinel(a, "{s}/addcont", .{stage}, 0);
+    if (isDirectory(addcont_dir)) {
+        const titles = try dirNames(a, addcont_dir);
+        for (titles.items) |title| {
+            if (!isTitleId(title)) return error.UnsupportedLayout;
+            const parent = try ensureNested(a, cfg.saves, "psvita/ux0/addcont");
+            const src = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ addcont_dir, title }, 0);
+            const dest = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ parent, title }, 0);
+            try moveChildren(a, src, dest);
+            if (location.len == 0) location = try std.fmt.allocPrint(a, "{s}/psvita/ux0/addcont/{s}", .{ cfg.saves_display, title });
+        }
+    }
+    if (location.len == 0) {
+        const names = try dirNames(a, stage);
+        if (names.items.len != 1 or !isTitleId(names.items[0])) return error.UnsupportedLayout;
+        const title = names.items[0];
+        const src = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ stage, title }, 0);
+        if (!isDirectory(src)) return error.UnsupportedLayout;
+        if (eql(u8, kind, "dlc")) {
+            const parent = try ensureNested(a, cfg.saves, "psvita/ux0/addcont");
+            const dest = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ parent, title }, 0);
+            try moveChildren(a, src, dest);
+            location = try std.fmt.allocPrint(a, "{s}/psvita/ux0/addcont/{s}", .{ cfg.saves_display, title });
+        } else {
+            const parent = try ensureNested(a, cfg.saves, "psvita/ux0/patch");
+            const dest = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ parent, title }, 0);
+            try replacePath(a, src, dest);
+            location = try std.fmt.allocPrint(a, "{s}/psvita/ux0/patch/{s}", .{ cfg.saves_display, title });
+        }
+    }
+    update(job, "ready", 1, location);
+}
+
+fn publishXboxCompanion(a: A, job: Job, t: Torrent, game: Game) !void {
+    const local = try localPath(a, t, game);
+    const stage = try stageDir(a, cfg.saves, "xbox360", job);
+    defer removePath(a, stage) catch {};
+    update(job, "preparing", 1, "");
+    try extractTree(a, local, stage);
+    const names = try dirNames(a, stage);
+    if (names.items.len != 1 or !isHexId(names.items[0])) return error.UnsupportedLayout;
+    const title = names.items[0];
+    const src_dir = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ stage, title }, 0);
+    if (!isDirectory(src_dir)) return error.UnsupportedLayout;
+    const entries = try dirNames(a, src_dir);
+    if (entries.items.len == 0) return error.UnsupportedLayout;
+    const kind = media.fileKind(a, job.name) catch "update";
+    const content_type = if (eql(u8, kind, "dlc")) "00000002" else "000B0000";
+    const dest_rel = try std.fmt.allocPrint(a, "xbox360/0000000000000000/{s}/{s}", .{ title, content_type });
+    const dest = try ensureNested(a, cfg.saves, dest_rel);
+    const old = try dirNames(a, dest);
+    for (old.items) |name| {
+        if (!safeRelative(name)) return error.UnsafePath;
+        const path = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ dest, name }, 0);
+        try removePath(a, path);
+    }
+    for (entries.items) |name| {
+        if (!safeRelative(name)) return error.UnsafePath;
+        const from = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ src_dir, name }, 0);
+        const to = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ dest, name }, 0);
+        try replacePath(a, from, to);
+    }
+    const location = try std.fmt.allocPrint(a, "{s}/xbox360/0000000000000000/{s}/{s}", .{ cfg.saves_display, title, content_type });
+    update(job, "ready", 1, location);
+}
+
 fn publish(a: A, job: Job, t: Torrent, game: Game, platform: []const u8) !void {
     const target = destinationFor(job.destination) orelse return error.InvalidDestination;
     if (target.flat) return publishFlat(a, job, t, game, target, platform);
+    if (cfg.saves.len > 0 and eql(u8, platform, "psvita") and eqExt(game.name, ".zip"))
+        return publishVitaGame(a, job, t, game, target);
     const parent = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ target.root, platform }, 0);
     _ = c.mkdir(parent.ptr, 0o755);
     if (!eql(u8, try real(a, parent), parent)) return error.UnsafePath;
@@ -1129,6 +1430,10 @@ fn explain(err: anyerror) []const u8 {
         error.InvalidZip, error.InvalidCue, error.MissingTrack, error.NoDiscImage => "O arquivo não contém uma imagem válida ou está faltando uma faixa do disco.",
         error.UnsafePath, error.DuplicateEntry, error.ArchiveLimit => "O ZIP ou seu caminho contém entradas incompatíveis com a importação.",
         error.FileChanged => "O arquivo foi removido ou mudou no qBittorrent.",
+        error.UnsupportedLayout => "O pacote não tem o formato esperado para o console.",
+        error.WriteFailed => "Não consegui gravar na pasta final do console.",
+        error.DeleteFailed => "Não consegui limpar a pasta final do console.",
+        error.InvalidConfiguration => "A pasta de dados do console não está configurada.",
         else => "Falha ao preparar o jogo. Confira o acesso ao HDD e tente novamente.",
     };
 }
@@ -1386,7 +1691,7 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         if (!media.validHash(body.hash)) return fail(a, conn, 400, "Pack inválido.");
         const pack = (packFor(a, body.hash) catch return fail(a, conn, 500, "Banco de packs indisponível.")) orelse return fail(a, conn, 404, "Pack não configurado.");
         if (eql(u8, pack.role, "companions")) return fail(a, conn, 400, "Use um pack de jogos para procurar updates/DLC.");
-        if (destinationFor("updates") == null) return fail(a, conn, 400, "Configure UPDATES_DIR para baixar updates/DLC.");
+        if (destinationFor("updates") == null and cfg.saves.len == 0) return fail(a, conn, 400, "Configure UPDATES_DIR ou BATOCERA_SAVES_DIR para baixar updates/DLC.");
         const all = files(a, pack.hash) catch return fail(a, conn, 502, "qBittorrent indisponível.");
         const scoped = scopedFiles(a, all, pack.path) catch return c.MHD_NO;
         var existing = std.StringHashMap(void).init(a);
@@ -1628,7 +1933,7 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
             if (!supported(game, selected_platform)) return fail(a, conn, 400, "Formato incompatível com o console.");
             const file_kind = media.fileKind(a, game.name) catch return c.MHD_NO;
             const is_companion = companion_pack or !eql(u8, file_kind, "base");
-            if (is_companion and updates_target == null) return fail(a, conn, 400, "Configure UPDATES_DIR para importar updates/DLC.");
+            if (is_companion and updates_target == null and cfg.saves.len == 0) return fail(a, conn, 400, "Configure UPDATES_DIR ou BATOCERA_SAVES_DIR para importar updates/DLC.");
             const spec = JobSpec{ .hash = batch.pack, .game = game, .platform = selected_platform, .destination = if (is_companion) "updates" else destination.id };
             _ = addSpec(a, &specs, &seen, spec.hash, spec.game, spec.platform, spec.destination) catch return c.MHD_NO;
             if (!is_companion) bases.append(a, spec) catch return c.MHD_NO;
@@ -1693,13 +1998,39 @@ pub fn main() !void {
     const remote = std.mem.trimEnd(u8, env("QBIT_DOWNLOADS_ROOT", "/downloads/torrents"), "/");
     if (remote.len < 2 or remote[0] != '/' or !safeRelative(remote[1..]) or std.mem.indexOfAny(u8, remote, "&=") != null or eql(u8, downloads, "/") or eql(u8, roms, "/"))
         return error.InvalidConfiguration;
+    const roms_label = env("BATOCERA_ROMS_LABEL", roms);
     var targets: std.ArrayList(Destination) = .empty;
-    try targets.append(a, .{ .id = "batocera", .label = "Batocera", .root = roms, .display = env("BATOCERA_ROMS_LABEL", roms) });
+    try targets.append(a, .{ .id = "batocera", .label = "Batocera", .root = roms, .display = roms_label });
     for (try jsonParse([]Destination, a, env("RELAY_DESTINATIONS", "[]"))) |item| {
         const root = try real(a, try a.dupeSentinel(u8, item.root, 0));
         if (item.id.len == 0 or !safeRelative(item.id) or std.mem.indexOfScalar(u8, item.id, '/') != null or eql(u8, root, "/")) return error.InvalidConfiguration;
         for (targets.items) |target| if (eql(u8, target.id, item.id) or eql(u8, target.root, root) or nested(target.root, root) or nested(root, target.root)) return error.InvalidConfiguration;
         try targets.append(a, .{ .id = item.id, .label = item.label, .root = root, .display = if (item.display.len > 0) item.display else root });
+    }
+    var saves: []const u8 = "";
+    var saves_display: []const u8 = "";
+    const saves_env = env("BATOCERA_SAVES_DIR", "");
+    if (saves_env.len > 0) {
+        const saves_path = try a.dupeSentinel(u8, saves_env, 0);
+        _ = c.mkdir(saves_path.ptr, 0o755);
+        saves = try real(a, saves_path);
+        if (eql(u8, saves, "/")) return error.InvalidConfiguration;
+        saves_display = env("BATOCERA_SAVES_LABEL", saves);
+    } else if (std.mem.endsWith(u8, roms, "/roms")) {
+        const parent = roms[0 .. roms.len - 5];
+        if (parent.len > 0) {
+            const saves_path = try std.fmt.allocPrintSentinel(a, "{s}/saves", .{parent}, 0);
+            _ = c.mkdir(saves_path.ptr, 0o755);
+            saves = real(a, saves_path) catch "";
+            if (saves.len > 0 and !eql(u8, saves, "/")) {
+                saves_display = if (std.mem.endsWith(u8, roms_label, "/roms"))
+                    try std.fmt.allocPrint(a, "{s}/saves", .{roms_label[0 .. roms_label.len - 5]})
+                else
+                    saves;
+            } else {
+                saves = "";
+            }
+        }
     }
     const updates_env = env("UPDATES_DIR", "");
     if (updates_env.len > 0) {
@@ -1712,7 +2043,7 @@ pub fn main() !void {
     }
     const link_mode = env("RELAY_LINK_MODE", "hardlink");
     if (!std.ascii.eqlIgnoreCase(link_mode, "hardlink") and !std.ascii.eqlIgnoreCase(link_mode, "copy")) return error.InvalidConfiguration;
-    cfg = .{ .packs = packs, .url = url, .key = key, .remote = remote, .downloads = downloads, .destinations = targets.items, .link_hosts = env("TORRENT_LINK_HOSTS", "minerva-archive.org,www.minerva-archive.org"), .db = try a.dupeSentinel(u8, env("RELAY_DB", "retrorelay.db"), 0), .names = undefined, .link = std.ascii.eqlIgnoreCase(link_mode, "hardlink") };
+    cfg = .{ .packs = packs, .url = url, .key = key, .remote = remote, .downloads = downloads, .destinations = targets.items, .link_hosts = env("TORRENT_LINK_HOSTS", "minerva-archive.org,www.minerva-archive.org"), .db = try a.dupeSentinel(u8, env("RELAY_DB", "retrorelay.db"), 0), .names = undefined, .link = std.ascii.eqlIgnoreCase(link_mode, "hardlink"), .saves = saves, .saves_display = saves_display };
     cfg.names = try std.fmt.allocPrintSentinel(a, "{s}/pack-names.json", .{std.fs.path.dirname(cfg.db) orelse "."}, 0);
     const lockpath = try std.fmt.allocPrintSentinel(a, "{s}.lock", .{cfg.db}, 0);
     const lock = c.open(lockpath.ptr, c.O_CREAT | c.O_RDWR | c.O_NOFOLLOW, @as(c.mode_t, 0o600));
