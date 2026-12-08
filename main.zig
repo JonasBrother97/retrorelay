@@ -1471,11 +1471,11 @@ fn publish(a: A, job: Job, t: Torrent, game: Game, platform: []const u8) !void {
     update(job, "ready", 1, location);
 }
 
-fn process(a: A, job: Job, torrent: Torrent, all: []const Game, platform: []const u8) !void {
+fn syncJob(a: A, job: Job, torrent: Torrent, all: []const Game, platform: []const u8) !?Game {
     for (all) |game| {
         if (game.index != job.idx) continue;
         if (!eql(u8, job.name, game.name) or !supported(game, platform)) return error.FileChanged;
-        if (game.progress >= 1) return publish(a, job, torrent, game, platform);
+        if (game.progress >= 1) return game;
         if (eql(u8, job.state, "queued")) {
             if (c.pthread_mutex_lock(&qbit_lock) != 0) return error.WorkerStart;
             defer _ = c.pthread_mutex_unlock(&qbit_lock);
@@ -1486,10 +1486,6 @@ fn process(a: A, job: Job, torrent: Torrent, all: []const Game, platform: []cons
                 break;
             };
             const was_stopped = stopped(current);
-            if (was_stopped) {
-                for (all) |other| if (other.index != job.idx and other.priority > 0 and other.progress < 1)
-                    return error.OtherIncompleteFiles;
-            }
             if (game.priority == 0) {
                 const form = try std.fmt.allocPrint(a, "hash={s}&id={d}&priority=1", .{ job.hash, job.idx });
                 _ = try qbit(a, "filePrio", form);
@@ -1510,7 +1506,7 @@ fn process(a: A, job: Job, torrent: Torrent, all: []const Game, platform: []cons
             detail = "Aguardando dados do qBittorrent.";
         }
         update(job, "downloading", game.progress, detail);
-        return;
+        return null;
     }
     return error.FileChanged;
 }
@@ -1750,6 +1746,8 @@ fn workOnce(a: A, worker_id: usize, workers: usize) !void {
         };
     };
     var catalog = std.StringHashMap([]const Game).init(a);
+    const PublishJob = struct { job: Job, torrent: Torrent, game: Game, platform: []const u8 };
+    var publishes: std.ArrayList(PublishJob) = .empty;
     for (pending) |job| {
         if (partitionOf(job.hash, job.idx, workers) != worker_id) continue;
         const pack = (try packFor(a, job.hash)) orelse {
@@ -1770,11 +1768,21 @@ fn workOnce(a: A, worker_id: usize, workers: usize) !void {
             try catalog.put(job.hash, list);
             break :blk list;
         };
-        process(a, job, torrent, entries, if (job.platform.len > 0) job.platform else pack.platform) catch |err| switch (err) {
-            error.QbitUnavailable => {},
-            error.PathUnavailable => update(job, "downloading", job.progress, explain(err)),
-            error.TitleNotInstalled => update(job, "queued", job.progress, "Aguardando o jogo base ser publicado."),
-            else => update(job, "error", job.progress, explain(err)),
+        const platform = if (job.platform.len > 0) job.platform else pack.platform;
+        const ready = syncJob(a, job, torrent, entries, platform) catch |err| switch (err) {
+            error.QbitUnavailable => continue,
+            else => {
+                update(job, "error", job.progress, explain(err));
+                continue;
+            },
+        };
+        if (ready) |game| try publishes.append(a, .{ .job = job, .torrent = torrent, .game = game, .platform = platform });
+    }
+    for (publishes.items) |item| {
+        publish(a, item.job, item.torrent, item.game, item.platform) catch |err| switch (err) {
+            error.PathUnavailable => update(item.job, "downloading", item.job.progress, explain(err)),
+            error.TitleNotInstalled => update(item.job, "queued", item.job.progress, "Aguardando o jogo base ser publicado."),
+            else => update(item.job, "error", item.job.progress, explain(err)),
         };
     }
 }
