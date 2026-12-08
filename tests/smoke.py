@@ -249,8 +249,11 @@ def main():
             assert results["items"][0]["action"] == "copy"
             usa = req("/api/files?" + urlencode(dict(pack=ps1,region="USA")))
             assert [g["index"] for g in usa["items"]] == [1]
+            assert usa["regions"] == ["USA"]
             japan = req("/api/files?" + urlencode(dict(pack=ps1,region="Japan")))
             assert japan["total"] == 0
+            psp_regions = req("/api/files?" + urlencode(dict(pack=psp)))["regions"]
+            assert psp_regions == ["USA", "Europe"]
             filtered = req("/api/files?" + urlencode(dict(pack=ps1,status="downloaded",sync=1)))
             assert filtered["downloaded_count"] == filtered["total"] == 1
             assert {g["index"] for g in filtered["items"]} == {2}

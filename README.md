@@ -13,7 +13,7 @@ A self-hosted **qBittorrent → Batocera** companion written in **Zig**.
 ## How it works
 
 1. Paste one or more magnet/direct HTTPS links separated by spaces, upload several `.torrent` files at once, or open an existing configured pack.
-2. Filter by game name and region (USA, Europe, Japan, World and others), review the filename tags, size and estimated action, then select the files you want and choose an output destination.
+2. Filter by game name and region (only regions present in the selected pack are offered), review the filename tags, size and estimated action, then select the files you want and choose an output destination.
 3. Use **Baixados** to see files marked in qBittorrent that already reached 100%. They are checked in the interface and only enter the import queue when you submit the selection. Games already in the import queue stay checked and are listed under **Baixando**, next to the completed count. **Atualizar do qBittorrent** refreshes that status from torrent metadata.
 4. RetroRelay waits for each selected file to reach 100%, even when the torrent itself was already reported as complete.
 5. It copies playable files or extracts disc ZIPs, then publishes the completed game folder. Refresh the game list from Batocera after the job is ready.

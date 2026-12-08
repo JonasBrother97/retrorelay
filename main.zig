@@ -449,6 +449,38 @@ fn stagePack(a: A, pack: Pack, t: Torrent) !void {
     try savePack(try identifyPack(a, ready, entries));
 }
 
+const known_regions = [_][]const u8{
+    "USA",          "Europe",         "Japan",       "World",   "Asia",    "Australia",
+    "Brazil",       "Canada",         "Korea",       "China",   "Taiwan",  "Hong Kong",
+    "UK",           "United Kingdom", "France",      "Germany", "Spain",   "Italy",
+    "Netherlands",  "Sweden",         "Denmark",     "Norway",  "Finland", "Poland",
+    "Russia",       "Portugal",       "Greece",      "Ireland", "Mexico",  "Argentina",
+    "South Africa", "India",          "New Zealand",
+};
+
+fn collectRegions(a: A, entries: []const Game) ![]const []const u8 {
+    var found = std.StringHashMap(void).init(a);
+    for (entries) |game| {
+        const name = std.fs.path.basename(game.name);
+        var from: usize = 0;
+        while (std.mem.indexOfScalarPos(u8, name, from, '(')) |open| {
+            const close = std.mem.indexOfScalarPos(u8, name, open + 1, ')') orelse break;
+            var parts = std.mem.splitScalar(u8, name[open + 1 .. close], ',');
+            while (parts.next()) |part| {
+                const trimmed = std.mem.trim(u8, part, " \t");
+                for (known_regions) |region| if (std.ascii.eqlIgnoreCase(trimmed, region)) {
+                    try found.put(region, {});
+                    break;
+                };
+            }
+            from = close + 1;
+        }
+    }
+    var out: std.ArrayList([]const u8) = .empty;
+    for (known_regions) |region| if (found.contains(region)) try out.append(a, region);
+    return out.items;
+}
+
 fn inRegion(name: []const u8, region: []const u8) bool {
     if (region.len == 0) return true;
     var from: usize = 0;
@@ -1028,7 +1060,7 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
                 updated.name = name;
                 savePack(updated) catch {};
             }
-            return sendJson(a, conn, 200, .{ .items = [_]Game{}, .total = @as(usize, 0), .next = @as(?usize, null), .pending = true, .pack_name = packLabel(hash, name), .progress = .{ .total = total, .cleared = cleared, .state = state } });
+            return sendJson(a, conn, 200, .{ .items = [_]Game{}, .total = @as(usize, 0), .next = @as(?usize, null), .pending = true, .pack_name = packLabel(hash, name), .progress = .{ .total = total, .cleared = cleared, .state = state }, .regions = [_][]const u8{} });
         }
         const term = parameter(conn, "q");
         const region = parameter(conn, "region");
@@ -1039,6 +1071,7 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         rememberName(hash, identified.name);
         if (!eql(u8, identified.name, pack.name) or !eql(u8, identified.platform, pack.platform)) savePack(identified) catch {};
         const needle = std.ascii.allocLowerString(a, term) catch return c.MHD_NO;
+        const regions = collectRegions(a, all) catch return c.MHD_NO;
         const only_downloaded = eql(u8, parameter(conn, "status"), "downloaded");
         const only_active = eql(u8, parameter(conn, "status"), "active");
         const sync = eql(u8, parameter(conn, "sync"), "1");
@@ -1076,7 +1109,7 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
             save_path = t.save_path;
             break;
         };
-        return sendJson(a, conn, 200, .{ .items = out.items, .total = total, .next = if (offset + out.items.len < total) offset + out.items.len else null, .save_path = save_path, .pack_name = packLabel(hash, identified.name), .downloaded_count = downloaded_count, .downloaded = if (sync) downloaded.items else null, .active = active_list.items, .active_count = active_map.count(), .pending = false });
+        return sendJson(a, conn, 200, .{ .items = out.items, .total = total, .next = if (offset + out.items.len < total) offset + out.items.len else null, .save_path = save_path, .pack_name = packLabel(hash, identified.name), .downloaded_count = downloaded_count, .downloaded = if (sync) downloaded.items else null, .active = active_list.items, .active_count = active_map.count(), .regions = regions, .pending = false });
     }
     if (post and eql(u8, path, "/api/jobs")) {
         const batch: Batch = if (upload.bytes.items.len > 0)

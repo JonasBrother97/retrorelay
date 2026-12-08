@@ -164,6 +164,12 @@ async function list(page = 0, forceSync = false) {
     $('downloading-games').textContent = `Baixando (${data.active_count || 0})`;
     const packOption = [...$('pack').options].find(option => option.value === active.pack);
     if (packOption && data.pack_name) packOption.text = data.pack_name;
+    const regions = data.regions || [];
+    const selectedRegion = $('region').value;
+    $('region').replaceChildren(new Option('Todas',''));
+    for (const region of regions) $('region').add(new Option(region,region));
+    $('region').value = regions.includes(selectedRegion) ? selectedRegion : '';
+    if (!regions.includes(search.region)) search.region = '';
     offset = page; nextOffset = data.next; loadedGames = data.items; savePath = data.save_path;
     renderGames(loadedGames,active);
     $('status').textContent = data.total ? `Mostrando ${offset + 1}–${offset + loadedGames.length} de ${data.total}` : 'Nenhum arquivo encontrado.';
@@ -281,7 +287,8 @@ $('search-form').addEventListener('submit',event => {
   list();
 });
 $('pack').addEventListener('change',() => {
-  search={...search,pack:$('pack').value,term:$('query').value.trim(),region:$('region').value};
+  $('region').replaceChildren(new Option('Todas',''));
+  search={...search,pack:$('pack').value,term:$('query').value.trim(),region:''};
   list();
 });
 $('rename-pack').addEventListener('click',() => {
