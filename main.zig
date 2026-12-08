@@ -304,6 +304,15 @@ fn isTitleId(name: []const u8) bool {
     return true;
 }
 
+fn bracketTitleId(name: []const u8) []const u8 {
+    var i: usize = 0;
+    while (i + 11 <= name.len) : (i += 1) {
+        if (name[i] != '[') continue;
+        if (isTitleId(name[i + 1 .. i + 10]) and name[i + 10] == ']') return name[i + 1 .. i + 10];
+    }
+    return "";
+}
+
 fn isHexId(name: []const u8) bool {
     if (name.len != 8) return false;
     for (name) |ch| if (!((ch >= '0' and ch <= '9') or (ch >= 'A' and ch <= 'F'))) return false;
@@ -1447,6 +1456,87 @@ fn explain(err: anyerror) []const u8 {
     };
 }
 
+const ScanResult = struct { checked: usize, added: usize };
+
+fn scanUpdates(a: A, pack: Pack) !ScanResult {
+    const all = try files(a, pack.hash);
+    const scoped = try scopedFiles(a, all, pack.path);
+    var existing = std.StringHashMap(void).init(a);
+    var installed = std.StringHashMap([]const u8).init(a);
+    {
+        const db = try openDb();
+        defer _ = c.sqlite3_close(db);
+        const q = try statement(db, "SELECT hash,idx FROM jobs WHERE destination='updates' AND state IN ('queued','downloading','preparing','ready')");
+        defer _ = c.sqlite3_finalize(q);
+        while (c.sqlite3_step(q) == c.SQLITE_ROW) {
+            const key = try std.fmt.allocPrint(a, "{s}:{d}", .{ try col(a, q, 0), c.sqlite3_column_int64(q, 1) });
+            try existing.put(key, {});
+        }
+        const t = try statement(db, "SELECT hash,idx,detail FROM jobs WHERE state='ready' AND platform='psvita'");
+        defer _ = c.sqlite3_finalize(t);
+        while (c.sqlite3_step(t) == c.SQLITE_ROW) {
+            const detail = try col(a, t, 2);
+            const title = std.fs.path.basename(detail);
+            if (!isTitleId(title)) continue;
+            const key = try std.fmt.allocPrint(a, "{s}:{d}", .{ try col(a, t, 0), c.sqlite3_column_int64(t, 1) });
+            try installed.put(key, title);
+        }
+    }
+    var catalog = std.StringHashMap([]const Game).init(a);
+    const packs = try packsAt(a);
+    var specs: std.ArrayList(JobSpec) = .empty;
+    var seen = std.StringHashMap(void).init(a);
+    var checked: usize = 0;
+    for (scoped) |base| {
+        const base_kind = media.fileKind(a, base.name) catch continue;
+        if (!eql(u8, base_kind, "base") or base.progress < 1) continue;
+        const base_platform = if (pack.platform.len > 0) pack.platform else (media.detect(a, base.name, pack.name) catch "");
+        if (media.platform(base_platform) == null) continue;
+        checked += 1;
+        var installed_title: []const u8 = "";
+        if (eql(u8, base_platform, "psvita")) {
+            const base_key = try std.fmt.allocPrint(a, "{s}:{d}", .{ pack.hash, base.index });
+            installed_title = installed.get(base_key) orelse "";
+        }
+        for (scoped) |candidate| {
+            if (eql(u8, candidate.name, base.name)) continue;
+            if (installed_title.len > 0) {
+                const candidate_title = bracketTitleId(candidate.name);
+                if (candidate_title.len > 0 and !eql(u8, candidate_title, installed_title)) continue;
+            }
+            const candidate_kind = media.fileKind(a, candidate.name) catch continue;
+            if (eql(u8, candidate_kind, "base")) continue;
+            if (!(media.companionOf(a, base.name, candidate.name) catch false)) continue;
+            if (!supported(candidate, base_platform)) continue;
+            if (hasNewerUpdate(a, base.name, candidate, scoped)) continue;
+            if (existing.contains(try std.fmt.allocPrint(a, "{s}:{d}", .{ pack.hash, candidate.index }))) continue;
+            _ = try addSpec(a, &specs, &seen, pack.hash, candidate, base_platform, "updates");
+        }
+        for (packs) |other| {
+            if (!eql(u8, other.role, "companions") or other.pending or eql(u8, other.hash, pack.hash)) continue;
+            const other_platform = if (other.platform.len > 0) other.platform else base_platform;
+            if (!eql(u8, other_platform, base_platform)) continue;
+            const entries = catalog.get(other.hash) orelse blk: {
+                const list = files(a, other.hash) catch continue;
+                const list_scoped = scopedFiles(a, list, other.path) catch list;
+                try catalog.put(other.hash, list_scoped);
+                break :blk list_scoped;
+            };
+            for (entries) |candidate| {
+                const candidate_kind = media.fileKind(a, candidate.name) catch continue;
+                if (eql(u8, candidate_kind, "base")) continue;
+                if (!(media.companionOf(a, base.name, candidate.name) catch false)) continue;
+                if (!supported(candidate, other_platform)) continue;
+                if (hasNewerUpdate(a, base.name, candidate, entries)) continue;
+                if (existing.contains(try std.fmt.allocPrint(a, "{s}:{d}", .{ other.hash, candidate.index }))) continue;
+                _ = try addSpec(a, &specs, &seen, other.hash, candidate, other_platform, "updates");
+            }
+        }
+    }
+    try putJobs(specs.items);
+    return .{ .checked = checked, .added = specs.items.len };
+}
+
 fn workOnce(a: A) !void {
     const pending = try jobs(a, true);
     const packs = try packsAt(a);
@@ -1697,67 +1787,24 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
     if (post and eql(u8, path, "/api/packs/updates")) {
         const Request = struct { hash: []const u8 = "" };
         const body = jsonParse(Request, a, upload.bytes.items) catch return fail(a, conn, 400, "Pedido de updates inválido.");
+        if (destinationFor("updates") == null and cfg.saves.len == 0) return fail(a, conn, 400, "Configure UPDATES_DIR ou BATOCERA_SAVES_DIR para baixar updates/DLC.");
+        if (body.hash.len == 0) {
+            const packs = packsAt(a) catch return fail(a, conn, 500, "Banco de packs indisponível.");
+            var checked: usize = 0;
+            var added: usize = 0;
+            for (packs) |pack| {
+                if (!eql(u8, pack.role, "games") or pack.pending) continue;
+                const result = scanUpdates(a, pack) catch continue;
+                checked += result.checked;
+                added += result.added;
+            }
+            return sendJson(a, conn, 200, .{ .ok = true, .checked = checked, .added = added });
+        }
         if (!media.validHash(body.hash)) return fail(a, conn, 400, "Pack inválido.");
         const pack = (packFor(a, body.hash) catch return fail(a, conn, 500, "Banco de packs indisponível.")) orelse return fail(a, conn, 404, "Pack não configurado.");
         if (eql(u8, pack.role, "companions")) return fail(a, conn, 400, "Use um pack de jogos para procurar updates/DLC.");
-        if (destinationFor("updates") == null and cfg.saves.len == 0) return fail(a, conn, 400, "Configure UPDATES_DIR ou BATOCERA_SAVES_DIR para baixar updates/DLC.");
-        const all = files(a, pack.hash) catch return fail(a, conn, 502, "qBittorrent indisponível.");
-        const scoped = scopedFiles(a, all, pack.path) catch return c.MHD_NO;
-        var existing = std.StringHashMap(void).init(a);
-        {
-            const db = openDb() catch return c.MHD_NO;
-            defer _ = c.sqlite3_close(db);
-            const q = statement(db, "SELECT hash,idx FROM jobs WHERE destination='updates' AND state IN ('queued','downloading','preparing','ready')") catch return c.MHD_NO;
-            defer _ = c.sqlite3_finalize(q);
-            while (c.sqlite3_step(q) == c.SQLITE_ROW) {
-                const key = std.fmt.allocPrint(a, "{s}:{d}", .{ c.sqlite3_column_text(q, 0)[0..@intCast(c.sqlite3_column_bytes(q, 0))], c.sqlite3_column_int64(q, 1) }) catch return c.MHD_NO;
-                existing.put(key, {}) catch return c.MHD_NO;
-            }
-        }
-        var catalog = std.StringHashMap([]const Game).init(a);
-        const packs = packsAt(a) catch return c.MHD_NO;
-        var specs: std.ArrayList(JobSpec) = .empty;
-        var seen = std.StringHashMap(void).init(a);
-        var checked: usize = 0;
-        for (scoped) |base| {
-            const base_kind = media.fileKind(a, base.name) catch continue;
-            if (!eql(u8, base_kind, "base") or base.progress < 1) continue;
-            const base_platform = if (pack.platform.len > 0) pack.platform else (media.detect(a, base.name, pack.name) catch "");
-            if (media.platform(base_platform) == null) continue;
-            checked += 1;
-            for (scoped) |candidate| {
-                if (eql(u8, candidate.name, base.name)) continue;
-                const candidate_kind = media.fileKind(a, candidate.name) catch continue;
-                if (eql(u8, candidate_kind, "base")) continue;
-                if (!(media.companionOf(a, base.name, candidate.name) catch false)) continue;
-                if (!supported(candidate, base_platform)) continue;
-                if (hasNewerUpdate(a, base.name, candidate, scoped)) continue;
-                if (existing.contains(std.fmt.allocPrint(a, "{s}:{d}", .{ pack.hash, candidate.index }) catch return c.MHD_NO)) continue;
-                _ = addSpec(a, &specs, &seen, pack.hash, candidate, base_platform, "updates") catch return c.MHD_NO;
-            }
-            for (packs) |other| {
-                if (!eql(u8, other.role, "companions") or other.pending or eql(u8, other.hash, pack.hash)) continue;
-                const other_platform = if (other.platform.len > 0) other.platform else base_platform;
-                if (!eql(u8, other_platform, base_platform)) continue;
-                const entries = catalog.get(other.hash) orelse blk: {
-                    const list = files(a, other.hash) catch continue;
-                    const list_scoped = scopedFiles(a, list, other.path) catch list;
-                    catalog.put(other.hash, list_scoped) catch return c.MHD_NO;
-                    break :blk list_scoped;
-                };
-                for (entries) |candidate| {
-                    const candidate_kind = media.fileKind(a, candidate.name) catch continue;
-                    if (eql(u8, candidate_kind, "base")) continue;
-                    if (!(media.companionOf(a, base.name, candidate.name) catch false)) continue;
-                    if (!supported(candidate, other_platform)) continue;
-                    if (hasNewerUpdate(a, base.name, candidate, entries)) continue;
-                    if (existing.contains(std.fmt.allocPrint(a, "{s}:{d}", .{ other.hash, candidate.index }) catch return c.MHD_NO)) continue;
-                    _ = addSpec(a, &specs, &seen, other.hash, candidate, other_platform, "updates") catch return c.MHD_NO;
-                }
-            }
-        }
-        putJobs(specs.items) catch return fail(a, conn, 500, "Não consegui registrar os updates.");
-        return sendJson(a, conn, 200, .{ .ok = true, .checked = checked, .added = specs.items.len });
+        const result = scanUpdates(a, pack) catch return fail(a, conn, 502, "Não consegui ler os packs no qBittorrent.");
+        return sendJson(a, conn, 200, .{ .ok = true, .checked = result.checked, .added = result.added });
     }
     if (post and eql(u8, path, "/api/games/remove")) {
         const Request = struct { hash: []const u8 = "", idx: u32 = 0 };
@@ -1784,6 +1831,17 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
     if (post and eql(u8, path, "/api/packs/reprocess")) {
         const Request = struct { hash: []const u8 = "" };
         const body = jsonParse(Request, a, upload.bytes.items) catch return fail(a, conn, 400, "Pedido de reprocessamento inválido.");
+        if (body.hash.len == 0) {
+            const packs = packsAt(a) catch return fail(a, conn, 500, "Banco de packs indisponível.");
+            var count: usize = 0;
+            for (packs) |pack| {
+                count += reprocessJobs(a, pack.hash, null, false) catch |err| switch (err) {
+                    error.Database => return fail(a, conn, 500, "Não consegui reprocessar os packs."),
+                    else => 0,
+                };
+            }
+            return sendJson(a, conn, 200, .{ .ok = true, .count = count });
+        }
         if (!media.validHash(body.hash)) return fail(a, conn, 400, "Pack inválido.");
         _ = (packFor(a, body.hash) catch return fail(a, conn, 500, "Banco de packs indisponível.")) orelse return fail(a, conn, 404, "Pack não configurado.");
         const count = reprocessJobs(a, body.hash, null, false) catch |err| switch (err) {

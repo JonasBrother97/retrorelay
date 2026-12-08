@@ -1,5 +1,6 @@
 'use strict';
 const $ = id => document.getElementById(id);
+const ALL = 'all';
 const stateNames = {queued:'Na fila', downloading:'Baixando', preparing:'Preparando', ready:'Pronto', error:'Erro'};
 const selected = new Map();
 const ignored = new Set();
@@ -159,7 +160,7 @@ async function list(page = 0, forceSync = false) {
   clearTimeout(metadataTimer);
   const id = ++searchId;
   const active = {...search};
-  if (!active.pack) return;
+  if (!active.pack || active.pack === ALL) return;
   updateRoleButton();
   $('prev').disabled = $('next').disabled = true;
   $('status').textContent = 'Consultando o qBittorrent…';
@@ -246,22 +247,31 @@ async function refreshJobs() {
 }
 function updateRoleButton() {
   const hash = $('pack').value;
+  const all = hash === ALL;
   const role = packRoles.get(hash);
   const configured = !!packConfigured.get(hash);
   $('toggle-role').textContent = role === 'companions' ? 'Marcar como jogos' : 'Marcar como updates/DLC';
-  $('toggle-role').disabled = configured;
-  $('download-updates').disabled = role === 'companions';
-  $('pack-console').value = packPlatforms.get(hash) || '';
-  $('pack-console').disabled = configured;
-  $('pack-path').value = packPaths.get(hash) || '';
-  $('pack-path').disabled = configured;
-  $('apply-path').disabled = configured;
-  loadFolders(hash).catch(() => {});
-  $('destination').disabled = role === 'companions';
+  $('toggle-role').disabled = all || configured;
+  $('rename-pack').disabled = all;
+  $('remove-pack').disabled = all;
+  $('download-updates').disabled = !all && role === 'companions';
+  $('pack-console').disabled = all || configured;
+  $('pack-path').disabled = all || configured;
+  $('apply-path').disabled = all || configured;
+  if (all) {
+    $('pack-console').value = '';
+    $('pack-path').value = '';
+    $('destination').disabled = false;
+  } else {
+    $('pack-console').value = packPlatforms.get(hash) || '';
+    $('pack-path').value = packPaths.get(hash) || '';
+    $('destination').disabled = role === 'companions';
+    loadFolders(hash).catch(() => {});
+  }
   updateSelection();
 }
 async function loadFolders(hash) {
-  if (!hash || folderCache.has(hash)) return;
+  if (!hash || hash === ALL || folderCache.has(hash)) return;
   const data = await api('/api/packs/folders?pack=' + encodeURIComponent(hash));
   const list = $('pack-paths');
   list.replaceChildren();
@@ -276,7 +286,7 @@ async function loadPacks(prefer) {
   packConfigured = new Map(packs.map(p => [p.hash, !!p.configured]));
   const show = $('show-companions').checked;
   const active = prefer || $('pack').value;
-  $('pack').replaceChildren();
+  $('pack').replaceChildren(new Option('Todos os packs', ALL));
   let waiting = false;
   for (const pack of packs) {
     if (pack.role === 'companions' && !show) continue;
@@ -284,7 +294,8 @@ async function loadPacks(prefer) {
     const suffix = pack.role === 'companions' ? ' · updates/DLC' : '';
     $('pack').add(new Option((pack.name || 'Preparando nome…') + suffix,pack.hash));
   }
-  if (packs.some(p => p.hash === active && (p.role !== 'companions' || show))) $('pack').value = active;
+  if (active === ALL || packs.some(p => p.hash === active && (p.role !== 'companions' || show))) $('pack').value = active;
+  else if ($('pack').options.length > 1) $('pack').selectedIndex = 1;
   updateRoleButton();
   clearTimeout(nameTimer);
   if (waiting) nameTimer = setTimeout(() => loadPacks($('pack').value).catch(() => {}), 5000);
@@ -355,17 +366,33 @@ $('pack').addEventListener('change',() => {
   $('region').replaceChildren(new Option('Todas',''));
   search={...search,pack:$('pack').value,term:$('query').value.trim(),region:''};
   updateRoleButton();
+  if ($('pack').value === ALL) {
+    loadedGames=[]; activeJobs=new Map();
+    $('games').replaceChildren();
+    $('pack-progress').hidden=true;
+    $('prev').disabled=$('next').disabled=true;
+    $('downloaded-games').textContent='Baixados (0)';
+    $('downloading-games').textContent='Baixando (0)';
+    $('status').textContent='Todos os packs selecionados. Use "Baixar updates/DLC faltantes" ou "Reprocessar publicados".';
+    updateSelection();
+    return;
+  }
   list();
 });
 $('reprocess-pack').addEventListener('click',async () => {
   const hash=$('pack').value;
   if (!hash) return;
-  if (!confirm('Reprocessar todos os jogos/updates publicados deste pack? Os arquivos baixados não serão baixados de novo.')) return;
+  const all = hash === ALL;
+  if (!confirm(all
+    ? 'Reprocessar todos os jogos/updates publicados de TODOS os packs? Os arquivos baixados não serão baixados de novo.'
+    : 'Reprocessar todos os jogos/updates publicados deste pack? Os arquivos baixados não serão baixados de novo.')) return;
   $('reprocess-pack').disabled=true;
-  $('status').textContent='Reprocessando publicados…';
+  $('status').textContent = all ? 'Reprocessando publicados de todos os packs…' : 'Reprocessando publicados…';
   try {
-    const result=await api('/api/packs/reprocess',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':'application/json'},body:JSON.stringify({hash})});
-    $('status').textContent = result.count ? result.count + ' item(ns) reenfileirado(s).' : 'Nada publicado para reprocessar.';
+    const result=await api('/api/packs/reprocess',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':'application/json'},body:JSON.stringify({hash: all ? '' : hash})});
+    $('status').textContent = result.count
+      ? result.count + (all ? ' item(ns) reenfileirado(s) em todos os packs.' : ' item(ns) reenfileirado(s).')
+      : 'Nada publicado para reprocessar.';
     await refreshJobs();
   } catch (error) { $('status').textContent=error.message; }
   finally { $('reprocess-pack').disabled=false; }
@@ -373,14 +400,17 @@ $('reprocess-pack').addEventListener('click',async () => {
 $('download-updates').addEventListener('click',async () => {
   const hash=$('pack').value;
   if (!hash) return;
+  const all = hash === ALL;
   $('download-updates').disabled=true;
-  $('status').textContent='Validando updates/DLC faltantes…';
+  $('status').textContent = all ? 'Validando updates/DLC faltantes em todos os packs…' : 'Validando updates/DLC faltantes…';
   try {
-    const result=await api('/api/packs/updates',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':'application/json'},body:JSON.stringify({hash})});
-    $('status').textContent = result.added ? result.added + ' update/DLC adicionado(s) à fila.' : 'Nada faltando (' + result.checked + ' jogo(s) verificado(s)).';
+    const result=await api('/api/packs/updates',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':'application/json'},body:JSON.stringify({hash: all ? '' : hash})});
+    $('status').textContent = result.added
+      ? result.added + ' update/DLC adicionado(s) à fila (' + result.checked + ' jogo(s) verificado(s)).'
+      : 'Nada faltando (' + result.checked + ' jogo(s) verificado(s)).';
     await refreshJobs();
   } catch (error) { $('status').textContent=error.message; }
-  finally { $('download-updates').disabled = packRoles.get(hash) === 'companions'; }
+  finally { $('download-updates').disabled = !all && packRoles.get(hash) === 'companions'; }
 });
 $('clear-selection').addEventListener('click',() => {
   for (const [key,item] of [...selected]) if (item.pack === search.pack) { selected.delete(key); ignored.add(key); }

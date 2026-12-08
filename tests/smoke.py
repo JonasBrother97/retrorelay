@@ -355,6 +355,9 @@ def main():
             assert not (root / "updates/xbox360").exists()
             missing = req("/api/packs/updates", json.dumps(dict(hash=ps1)).encode(), "application/json")
             assert missing["ok"] and missing["added"] == 1
+            all_updates = req("/api/packs/updates", json.dumps(dict(hash="")).encode(), "application/json")
+            assert all_updates["ok"] and all_updates["added"] == 0 and all_updates["checked"] >= 1
+            wait_for(lambda: any(j["hash"] == companion and j["idx"] == 21 and j["state"] == "ready" for j in req("/api/jobs")))
             assert (root / "roms/saturn/Example (USA)/Disc.cue").is_file()
             assert (root / "roms/saturn/Example (USA)/Disc.bin").read_bytes() == b"saturn-fixture"
             assert enqueue(slow, 12)["ok"]
@@ -422,6 +425,8 @@ def main():
             assert not (root / "roms/ps2/Unsafe").exists()
             assert files[ps1][1]["priority"] == 1 and archive.exists()
             assert [event[0] for event in mutations].count("add") == 2
+            all_reprocess = req("/api/packs/reprocess", json.dumps(dict(hash="")).encode(), "application/json")
+            assert all_reprocess["ok"] and all_reprocess["count"] >= 1
             print("PASS: migration, magnet metadata-only, torrent upload, per-file selection, PS1 extraction, PS2 ISO, PSP extraction, ZIP passthrough, generic destination and write validation.")
         finally:
             proc.terminate()
