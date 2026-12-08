@@ -265,6 +265,66 @@ fn removeGame(a: A, hash: []const u8, idx: u32) !void {
     if (c.sqlite3_step(d) != c.SQLITE_DONE) return error.Database;
 }
 
+const Reprocess = struct { name: []const u8, platform: []const u8, destination: []const u8, state: []const u8 };
+
+fn collectJobs(a: A, db: *c.sqlite3, hash: []const u8, idx: ?u32) !std.ArrayList(Reprocess) {
+    var out: std.ArrayList(Reprocess) = .empty;
+    const s = if (idx) |_|
+        try statement(db, "SELECT name,platform,destination,state FROM jobs WHERE hash=? AND idx=?")
+    else
+        try statement(db, "SELECT name,platform,destination,state FROM jobs WHERE hash=?");
+    defer _ = c.sqlite3_finalize(s);
+    bind(s, 1, hash);
+    if (idx) |id| _ = c.sqlite3_bind_int64(s, 2, id);
+    while (true) {
+        const result = c.sqlite3_step(s);
+        if (result == c.SQLITE_DONE) break;
+        if (result != c.SQLITE_ROW) return error.Database;
+        try out.append(a, .{ .name = try col(a, s, 0), .platform = try col(a, s, 1), .destination = try col(a, s, 2), .state = try col(a, s, 3) });
+    }
+    return out;
+}
+
+fn reprocessJobs(a: A, hash: []const u8, idx: ?u32, strict: bool) !usize {
+    const db = try openDb();
+    defer _ = c.sqlite3_close(db);
+    const entries = try collectJobs(a, db, hash, idx);
+    for (entries.items) |job| {
+        if (eql(u8, job.state, "queued") or eql(u8, job.state, "downloading") or eql(u8, job.state, "preparing")) {
+            if (strict) return error.ActiveJob;
+        }
+    }
+    var count: usize = 0;
+    for (entries.items) |job| {
+        if (eql(u8, job.state, "queued") or eql(u8, job.state, "downloading") or eql(u8, job.state, "preparing")) continue;
+        if (eql(u8, job.state, "ready")) try removeOutput(a, job.name, job.platform, job.destination);
+        count += 1;
+    }
+    if (idx) |id| {
+        const stmt = try statement(db, "UPDATE jobs SET state='queued',progress=0,detail='' WHERE hash=? AND idx=? AND destination=?");
+        defer _ = c.sqlite3_finalize(stmt);
+        for (entries.items) |job| {
+            if (eql(u8, job.state, "queued") or eql(u8, job.state, "downloading") or eql(u8, job.state, "preparing")) continue;
+            bind(stmt, 1, hash);
+            _ = c.sqlite3_bind_int64(stmt, 2, id);
+            bind(stmt, 3, job.destination);
+            if (c.sqlite3_step(stmt) != c.SQLITE_DONE or c.sqlite3_reset(stmt) != c.SQLITE_OK) return error.Database;
+        }
+    } else {
+        const stmt = try statement(db, "UPDATE jobs SET state='queued',progress=0,detail='' WHERE hash=? AND name=? AND destination=?");
+        defer _ = c.sqlite3_finalize(stmt);
+        for (entries.items) |job| {
+            if (eql(u8, job.state, "queued") or eql(u8, job.state, "downloading") or eql(u8, job.state, "preparing")) continue;
+            bind(stmt, 1, hash);
+            bind(stmt, 2, job.name);
+            bind(stmt, 3, job.destination);
+            if (c.sqlite3_step(stmt) != c.SQLITE_DONE or c.sqlite3_reset(stmt) != c.SQLITE_OK) return error.Database;
+        }
+    }
+    if (count == 0 and strict) return error.NotImported;
+    return count;
+}
+
 fn removeJobs(hash: []const u8) !void {
     const db = try openDb();
     defer _ = c.sqlite3_close(db);
@@ -1196,7 +1256,7 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
     }
     const upload: *Upload = @ptrCast(@alignCast(context.*.?));
     if (upload_size.* != 0) {
-        const limit: usize = if (eql(u8, path, "/api/packs")) 32 * 1024 * 1024 else if (eql(u8, path, "/api/jobs") or eql(u8, path, "/api/packs/rename") or eql(u8, path, "/api/packs/remove") or eql(u8, path, "/api/packs/role") or eql(u8, path, "/api/packs/platform") or eql(u8, path, "/api/packs/path") or eql(u8, path, "/api/games/remove") or eql(u8, path, "/api/packs/updates")) 128 * 1024 else 0;
+        const limit: usize = if (eql(u8, path, "/api/packs")) 32 * 1024 * 1024 else if (eql(u8, path, "/api/jobs") or eql(u8, path, "/api/packs/rename") or eql(u8, path, "/api/packs/remove") or eql(u8, path, "/api/packs/role") or eql(u8, path, "/api/packs/platform") or eql(u8, path, "/api/packs/path") or eql(u8, path, "/api/games/remove") or eql(u8, path, "/api/packs/updates") or eql(u8, path, "/api/games/reprocess") or eql(u8, path, "/api/packs/reprocess")) 128 * 1024 else 0;
         if (!post or !sameOrigin(conn) or upload_size.* > limit or upload.bytes.items.len > limit - upload_size.*) {
             upload.rejected = true;
         } else if (!upload.rejected) {
@@ -1395,6 +1455,29 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
             else => return fail(a, conn, 500, "Não consegui remover o jogo."),
         };
         return sendJson(a, conn, 200, .{ .ok = true });
+    }
+    if (post and eql(u8, path, "/api/games/reprocess")) {
+        const Request = struct { hash: []const u8 = "", idx: u32 = 0 };
+        const body = jsonParse(Request, a, upload.bytes.items) catch return fail(a, conn, 400, "Pedido de reprocessamento inválido.");
+        if (!media.validHash(body.hash)) return fail(a, conn, 400, "Pack inválido.");
+        const count = reprocessJobs(a, body.hash, body.idx, true) catch |err| switch (err) {
+            error.ActiveJob => return fail(a, conn, 409, "O jogo ainda está na fila de importação."),
+            error.NotImported => return fail(a, conn, 404, "Jogo não importado."),
+            else => return fail(a, conn, 500, "Não consegui reprocessar o jogo."),
+        };
+        return sendJson(a, conn, 200, .{ .ok = true, .count = count });
+    }
+    if (post and eql(u8, path, "/api/packs/reprocess")) {
+        const Request = struct { hash: []const u8 = "" };
+        const body = jsonParse(Request, a, upload.bytes.items) catch return fail(a, conn, 400, "Pedido de reprocessamento inválido.");
+        if (!media.validHash(body.hash)) return fail(a, conn, 400, "Pack inválido.");
+        _ = (packFor(a, body.hash) catch return fail(a, conn, 500, "Banco de packs indisponível.")) orelse return fail(a, conn, 404, "Pack não configurado.");
+        const count = reprocessJobs(a, body.hash, null, false) catch |err| switch (err) {
+            error.ActiveJob => return fail(a, conn, 409, "Há importações ativas para este pack."),
+            error.NotImported => return fail(a, conn, 404, "Nenhum jogo publicado neste pack."),
+            else => return fail(a, conn, 500, "Não consegui reprocessar o pack."),
+        };
+        return sendJson(a, conn, 200, .{ .ok = true, .count = count });
     }
     if (post and eql(u8, path, "/api/packs/remove")) {
         const Request = struct { hash: []const u8 = "", mode: []const u8 = "list", delete_published: bool = false };

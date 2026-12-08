@@ -302,6 +302,11 @@ def main():
             assert (root / "updates/psx/Example (USA) [UPD].zip").read_bytes() == b"update"
             assert (root / "updates/psx/Example (USA) [DLC].zip").read_bytes() == b"dlc"
             assert not (root / "updates/psx/Other (USA) [UPD].zip").exists()
+            assert req("/api/games/reprocess", json.dumps(dict(hash=gba, idx=0)).encode(), "application/json")["count"] == 1
+            wait_for(lambda: any(j["hash"] == gba and j["idx"] == 0 and j["state"] == "ready" for j in req("/api/jobs")))
+            assert (root / "generic/gba/Example GBA/Example GBA.zip").exists()
+            pack_reprocess = req("/api/packs/reprocess", json.dumps(dict(hash=ps1)).encode(), "application/json")
+            assert pack_reprocess["ok"] and pack_reprocess["count"] >= 1
             assert req("/api/games/remove", json.dumps(dict(hash=ps2, idx=4)).encode(), "application/json")["ok"]
             assert not (root / "roms/ps2/Example II").exists()
             assert not any(j["hash"] == ps2 and j["idx"] == 4 for j in req("/api/jobs"))

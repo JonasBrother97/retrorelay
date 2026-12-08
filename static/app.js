@@ -121,6 +121,19 @@ function renderGames(items, active) {
           await refreshJobs();
         } catch (error) { $('status').textContent=error.message; remove.disabled=false; }
       });
+      const again = element('button','Reprocessar');
+      again.title = 'Reprocessar a saída sem baixar de novo';
+      again.addEventListener('click',async () => {
+        if (!confirm(`Reprocessar "${game.name}"? A saída atual será reescrita; o download não é repetido.`)) return;
+        again.disabled = true;
+        try {
+          await api('/api/games/reprocess',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':'application/json'},body:JSON.stringify({hash:active.pack,idx:game.index})});
+          $('status').textContent='Jogo reprocessado e reenfileirado.';
+          await list();
+          await refreshJobs();
+        } catch (error) { $('status').textContent=error.message; again.disabled=false; }
+      });
+      card.append(again);
       card.append(remove);
     }
     $('games').append(card);
@@ -343,6 +356,19 @@ $('pack').addEventListener('change',() => {
   search={...search,pack:$('pack').value,term:$('query').value.trim(),region:''};
   updateRoleButton();
   list();
+});
+$('reprocess-pack').addEventListener('click',async () => {
+  const hash=$('pack').value;
+  if (!hash) return;
+  if (!confirm('Reprocessar todos os jogos/updates publicados deste pack? Os arquivos baixados não serão baixados de novo.')) return;
+  $('reprocess-pack').disabled=true;
+  $('status').textContent='Reprocessando publicados…';
+  try {
+    const result=await api('/api/packs/reprocess',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':'application/json'},body:JSON.stringify({hash})});
+    $('status').textContent = result.count ? result.count + ' item(ns) reenfileirado(s).' : 'Nada publicado para reprocessar.';
+    await refreshJobs();
+  } catch (error) { $('status').textContent=error.message; }
+  finally { $('reprocess-pack').disabled=false; }
 });
 $('download-updates').addEventListener('click',async () => {
   const hash=$('pack').value;
