@@ -248,6 +248,11 @@ fn ensureDir(path: [:0]const u8) !void {
     if (!isDirectory(path)) return error.WriteFailed;
 }
 
+fn vitaAppInstalled(a: A, title: []const u8) bool {
+    const path = std.fmt.allocPrintSentinel(a, "{s}/psvita/ux0/app/{s}", .{ cfg.saves, title }, 0) catch return false;
+    return isDirectory(path);
+}
+
 fn ensureNested(a: A, root: []const u8, rel: []const u8) ![:0]const u8 {
     const base = try std.fmt.allocPrintSentinel(a, "{s}", .{root}, 0);
     try mkdirDir(a, base, rel);
@@ -1258,6 +1263,7 @@ fn publishVitaCompanion(a: A, job: Job, t: Torrent, game: Game) !void {
         const titles = try dirNames(a, patch_dir);
         for (titles.items) |title| {
             if (!isTitleId(title)) return error.UnsupportedLayout;
+            if (!vitaAppInstalled(a, title)) return error.TitleNotInstalled;
             const parent = try ensureNested(a, cfg.saves, "psvita/ux0/patch");
             const src = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ patch_dir, title }, 0);
             const dest = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ parent, title }, 0);
@@ -1270,6 +1276,7 @@ fn publishVitaCompanion(a: A, job: Job, t: Torrent, game: Game) !void {
         const titles = try dirNames(a, addcont_dir);
         for (titles.items) |title| {
             if (!isTitleId(title)) return error.UnsupportedLayout;
+            if (!vitaAppInstalled(a, title)) return error.TitleNotInstalled;
             const parent = try ensureNested(a, cfg.saves, "psvita/ux0/addcont");
             const src = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ addcont_dir, title }, 0);
             const dest = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ parent, title }, 0);
@@ -1281,6 +1288,7 @@ fn publishVitaCompanion(a: A, job: Job, t: Torrent, game: Game) !void {
         const names = try dirNames(a, stage);
         if (names.items.len != 1 or !isTitleId(names.items[0])) return error.UnsupportedLayout;
         const title = names.items[0];
+        if (!vitaAppInstalled(a, title)) return error.TitleNotInstalled;
         const src = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ stage, title }, 0);
         if (!isDirectory(src)) return error.UnsupportedLayout;
         if (eql(u8, kind, "dlc")) {
@@ -1434,6 +1442,7 @@ fn explain(err: anyerror) []const u8 {
         error.WriteFailed => "Não consegui gravar na pasta final do console.",
         error.DeleteFailed => "Não consegui limpar a pasta final do console.",
         error.InvalidConfiguration => "A pasta de dados do console não está configurada.",
+        error.TitleNotInstalled => "O jogo base deste título não está instalado; baixe o jogo e reprocesse o update.",
         else => "Falha ao preparar o jogo. Confira o acesso ao HDD e tente novamente.",
     };
 }
