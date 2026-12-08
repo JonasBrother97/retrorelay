@@ -97,6 +97,27 @@ fn files(a: A, hash: []const u8) ![]Game {
     return jsonParse([]Game, a, try qbit(a, endpoint, null));
 }
 
+fn qbitProbe(a: A, endpoint: []const u8) ![]const u8 {
+    const h = c.curl_easy_init() orelse return error.QbitUnavailable;
+    defer c.curl_easy_cleanup(h);
+    const url = try std.fmt.allocPrintSentinel(a, "{s}/api/v2/app/{s}", .{ cfg.url, endpoint }, 0);
+    const auth = try std.fmt.allocPrintSentinel(a, "Authorization: Bearer {s}", .{cfg.key}, 0);
+    const headers = c.curl_slist_append(null, auth.ptr) orelse return error.OutOfMemory;
+    defer c.curl_slist_free_all(headers);
+    var body: Body = .{ .alloc = a };
+    _ = c.curl_easy_setopt(h, c.CURLOPT_URL, url.ptr);
+    _ = c.curl_easy_setopt(h, c.CURLOPT_HTTPHEADER, headers);
+    _ = c.curl_easy_setopt(h, c.CURLOPT_TIMEOUT, @as(c_long, 5));
+    _ = c.curl_easy_setopt(h, c.CURLOPT_WRITEFUNCTION, &bodyWrite);
+    _ = c.curl_easy_setopt(h, c.CURLOPT_WRITEDATA, &body);
+    var status: c_long = 0;
+    if (c.curl_easy_perform(h) != c.CURLE_OK or
+        c.curl_easy_getinfo(h, c.CURLINFO_RESPONSE_CODE, &status) != c.CURLE_OK) return error.QbitUnavailable;
+    if (status == 401 or status == 403) return error.QbitUnauthorized;
+    if (status < 200 or status >= 300) return error.QbitResponse;
+    return std.mem.trim(u8, body.data.items, " \r\n\t");
+}
+
 fn packsAt(a: A) ![]Pack {
     const db = try openDb();
     defer _ = c.sqlite3_close(db);
@@ -899,6 +920,18 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         }
         if (eql(u8, path, "/api/options")) {
             return sendJson(a, conn, 200, .{ .platforms = media.platforms, .destinations = cfg.destinations });
+        }
+        if (eql(u8, path, "/api/qbit")) {
+            const version = qbitProbe(a, "version") catch |err| {
+                const message = switch (err) {
+                    error.QbitUnauthorized => "A chave da API foi recusada pelo qBittorrent.",
+                    error.QbitResponse => "O qBittorrent respondeu com um erro HTTP.",
+                    else => "Não consegui falar com o qBittorrent.",
+                };
+                return sendJson(a, conn, 200, .{ .ok = false, .url = cfg.url, .downloads_root = cfg.remote, .@"error" = message });
+            };
+            const api = qbitProbe(a, "webapiVersion") catch "";
+            return sendJson(a, conn, 200, .{ .ok = true, .url = cfg.url, .downloads_root = cfg.remote, .version = version, .api_version = api });
         }
         if (eql(u8, path, "/api/jobs")) {
             return sendJson(a, conn, 200, jobs(a, false) catch return fail(a, conn, 500, "Banco de tarefas indisponível."));

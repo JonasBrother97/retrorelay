@@ -3,7 +3,7 @@
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>RetroRelay</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
 <body>
-<header><div class="wrap brand"><span class="mark" aria-hidden="true">R</span><strong>RetroRelay</strong><a href="#queue">Fila <span id="badge">0</span></a></div></header>
+<header><div class="wrap brand"><span class="mark" aria-hidden="true">R</span><strong>RetroRelay</strong><a href="#queue">Fila <span id="badge">0</span></a><button id="qbit-status" type="button">qBittorrent</button></div></header>
 <main class="wrap">
 <section aria-labelledby="add-title">
 <h1 id="add-title">Biblioteca Batocera</h1>
@@ -36,5 +36,18 @@
 <p id="rename-status" role="status"></p>
 <div class="dialog-actions"><button id="rename-cancel" type="button">Cancelar</button><button type="submit">Salvar</button></div>
 </form>
+</dialog>
+<dialog id="qbit-dialog" aria-labelledby="qbit-title">
+<div class="dialog-body">
+<h2 id="qbit-title">qBittorrent</h2>
+<dl class="facts">
+<dt>URL</dt><dd id="qbit-url">—</dd>
+<dt>Downloads</dt><dd id="qbit-root">—</dd>
+<dt>Status</dt><dd id="qbit-state">Não testado.</dd>
+<dt>Versão</dt><dd id="qbit-version">—</dd>
+</dl>
+<p id="qbit-error" class="meta"></p>
+<div class="dialog-actions"><button id="qbit-test" type="button">Testar conexão</button><button id="qbit-close" type="button">Fechar</button></div>
+</div>
 </dialog>
 </body></html>

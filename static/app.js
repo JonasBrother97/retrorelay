@@ -239,6 +239,33 @@ $('rename-form').addEventListener('submit',async event => {
     await loadPacks(hash);
   } catch (error) { $('rename-status').textContent=error.message; }
 });
+async function qbitStatus(){
+  $('qbit-state').textContent='Consultando…';
+  $('qbit-state').dataset.state='';
+  $('qbit-error').textContent='';
+  try {
+    const data=await api('/api/qbit');
+    $('qbit-url').textContent=data.url;
+    $('qbit-root').textContent=data.downloads_root;
+    if (data.ok) {
+      $('qbit-state').textContent='Conectado';
+      $('qbit-state').dataset.state='ready';
+      $('qbit-version').textContent=[data.version,data.api_version&&('Web API '+data.api_version)].filter(Boolean).join(' · ')||'—';
+    } else {
+      $('qbit-state').textContent='Falha';
+      $('qbit-state').dataset.state='error';
+      $('qbit-version').textContent='—';
+      $('qbit-error').textContent=data.error||'Falha desconhecida.';
+    }
+  } catch (error) {
+    $('qbit-state').textContent='Falha';
+    $('qbit-state').dataset.state='error';
+    $('qbit-error').textContent=error.message;
+  }
+}
+$('qbit-status').addEventListener('click',() => { $('qbit-dialog').showModal(); qbitStatus(); });
+$('qbit-close').addEventListener('click',() => $('qbit-dialog').close());
+$('qbit-test').addEventListener('click',qbitStatus);
 $('destination').addEventListener('change',updateSelection);
 $('all-games').addEventListener('click',() => {search.status='';list()});
 $('downloaded-games').addEventListener('click',() => {search.status='downloaded';list()});

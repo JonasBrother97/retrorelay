@@ -59,6 +59,16 @@ def main():
         def do_GET(self):
             assert self.headers["Authorization"] == "Bearer fixture"
             url = urlsplit(self.path)
+            if url.path == "/api/v2/app/version":
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"v5.0.2")
+                return
+            if url.path == "/api/v2/app/webapiVersion":
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"2.11.2")
+                return
             result = list(torrents.values()) if url.path.endswith("/info") else files[parse_qs(url.query)["hash"][0]]
             self.send_response(200)
             self.end_headers()
@@ -159,6 +169,9 @@ def main():
 
         try:
             wait_for(lambda: req("/health")["ok"])
+            qbit = req("/api/qbit")
+            assert qbit["ok"] and qbit["version"] == "v5.0.2" and qbit["api_version"] == "2.11.2"
+            assert "fixture" not in json.dumps(qbit)
             wait_for(lambda: next(p for p in req("/api/packs") if p["hash"] == psp)["name"] == "Sony - PlayStation Portable")
             psp_results = req("/api/files?" + urlencode(dict(pack=psp)))
             assert psp_results["pack_name"] == "Sony - PlayStation Portable"
