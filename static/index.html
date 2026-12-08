@@ -20,7 +20,7 @@
 <div class="pack-actions"><button id="rename-pack" type="button">Renomear pack</button><button id="remove-pack" type="button">Remover pack</button><button id="toggle-role" type="button">Marcar como updates/DLC</button><button id="import-downloaded" type="button">Importar baixados</button><button id="download-updates" type="button">Baixar updates/DLC faltantes</button><button id="reprocess-pack" type="button">Reprocessar publicados</button></div>
 <label class="companion-toggle"><input type="checkbox" id="show-companions"> Mostrar packs de updates/DLC</label>
 <label class="pack-console">Console do pack<select id="pack-console"><option value="">Automático</option></select></label>
-<div class="pack-content-row"><label>Conteúdo do pack<input id="pack-path" list="pack-paths" placeholder="Raiz do torrent"><datalist id="pack-paths"></datalist></label><button id="apply-path" type="button">Aplicar</button></div>
+<div class="pack-content-row"><label>Conteúdo do pack<input id="pack-path" list="pack-paths" placeholder="Raiz do torrent"><datalist id="pack-paths"></datalist></label><button id="choose-folder" type="button">Escolher pasta</button><button id="apply-path" type="button">Aplicar</button></div>
 <div class="destination"><label>Onde vou jogar<select id="destination"></select></label><p id="paths" class="meta"></p></div>
 <div class="filters" aria-label="Filtro dos jogos">
 <button id="all-games" type="button" aria-pressed="true">Todos</button>
@@ -57,6 +57,16 @@
 <p id="remove-status" role="status"></p>
 <div class="dialog-actions"><button id="remove-cancel" type="button">Cancelar</button><button id="remove-submit" type="submit">Remover</button></div>
 </form>
+</dialog>
+<dialog id="folder-dialog" aria-labelledby="folder-title">
+<div class="dialog-body">
+<h2 id="folder-title">Conteúdo do pack</h2>
+<p class="meta">Escolha a pasta dentro do torrent. Digite para filtrar, clique para selecionar e confirme em “Usar pasta”.</p>
+<label>Filtrar<input id="folder-filter" type="search" placeholder="Digite parte do caminho" autocomplete="off"></label>
+<div id="folder-list" class="folder-list" role="listbox" aria-label="Pastas do torrent"></div>
+<p id="folder-status" class="meta" role="status"></p>
+<div class="dialog-actions"><button id="folder-root" type="button">Raiz do torrent</button><button id="folder-cancel" type="button">Cancelar</button><button id="folder-apply" type="button">Usar pasta</button></div>
+</div>
 </dialog>
 <dialog id="qbit-dialog" aria-labelledby="qbit-title">
 <div class="dialog-body">

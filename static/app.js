@@ -7,7 +7,7 @@ const ignored = new Set();
 const synced = new Set();
 let offset = 0, nextOffset = null, searchId = 0, metadataTimer, nameTimer;
 let search = {pack:'', term:'', status:'', region:''};
-let options, loadedGames = [], savePath = '', activeJobs = new Map(), packRoles = new Map(), packPlatforms = new Map(), packPaths = new Map(), packConfigured = new Map(), folderCache = new Set();
+let options, loadedGames = [], savePath = '', activeJobs = new Map(), packRoles = new Map(), packPlatforms = new Map(), packPaths = new Map(), packConfigured = new Map(), folderCache = new Set(), folderLists = new Map(), folderSelection = '';
 const bytes = value => new Intl.NumberFormat('pt-BR', {maximumFractionDigits:2})
   .format(value / (value < 1024 ** 3 ? 1024 ** 2 : 1024 ** 3)) + (value < 1024 ** 3 ? ' MiB' : ' GiB');
 const percent = value => new Intl.NumberFormat('pt-BR', {style:'percent', maximumFractionDigits:1}).format(value);
@@ -295,10 +295,65 @@ function updateRoleButton() {
 async function loadFolders(hash) {
   if (!hash || hash === ALL || folderCache.has(hash)) return;
   const data = await api('/api/packs/folders?pack=' + encodeURIComponent(hash));
+  const folders = data.folders || [];
+  folderLists.set(hash, folders);
   const list = $('pack-paths');
   list.replaceChildren();
-  for (const folder of data.folders || []) list.add(new Option(folder, folder));
+  for (const folder of folders) list.add(new Option(folder, folder));
   folderCache.add(hash);
+}
+
+function renderFolderList() {
+  const hash = $('pack').value;
+  const all = folderLists.get(hash) || [];
+  const filter = $('folder-filter').value.trim().toLowerCase();
+  const matches = filter ? all.filter(folder => folder.toLowerCase().includes(filter)) : all;
+  const list = $('folder-list');
+  list.replaceChildren();
+  const addItem = (path, label) => {
+    const item = element('button', label, 'folder-item');
+    item.type = 'button';
+    item.dataset.path = path;
+    item.title = path || 'Raiz do torrent';
+    item.setAttribute('aria-selected', String(path === folderSelection));
+    list.append(item);
+  };
+  if (!filter || 'raiz do torrent'.includes(filter)) addItem('', 'Raiz do torrent');
+  const limit = 300;
+  for (const folder of matches.slice(0, limit)) addItem(folder, folder);
+  const shown = Math.min(matches.length, limit);
+  $('folder-status').textContent = `${all.length} pasta(s) · mostrando ${shown}${filter ? ' para o filtro' : ''}`;
+}
+
+async function openFolderDialog() {
+  const hash = $('pack').value;
+  if (!hash || hash === ALL) { $('status').textContent = 'Escolha um pack antes de definir o conteúdo.'; return; }
+  folderSelection = packPaths.get(hash) || '';
+  $('folder-filter').value = '';
+  $('folder-status').textContent = 'Carregando pastas…';
+  $('folder-list').replaceChildren();
+  $('folder-dialog').showModal();
+  try {
+    await loadFolders(hash);
+    renderFolderList();
+    $('folder-filter').focus();
+  } catch (error) { $('folder-status').textContent = error.message; }
+}
+
+async function applyFolderSelection() {
+  const hash = $('pack').value;
+  if (!hash || hash === ALL) return;
+  $('folder-apply').disabled = true;
+  try {
+    const result = await api('/api/packs/path',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':'application/json'},body:JSON.stringify({hash,path:folderSelection})});
+    packPaths.set(hash, result.path ?? folderSelection);
+    folderCache.delete(hash);
+    $('folder-dialog').close();
+    await loadPacks(hash);
+    if ($('pack').value) await list();
+    $('status').textContent = folderSelection ? 'Conteúdo do pack atualizado.' : 'Conteúdo do pack voltou para a raiz do torrent.';
+  } catch (error) { $('folder-status').textContent = error.message; }
+  finally { $('folder-apply').disabled = false; }
 }
 async function loadPacks(prefer) {
   const packs = await api('/api/packs');
@@ -455,6 +510,23 @@ $('clear-selection').addEventListener('click',() => {
   renderGames(loadedGames,search);
   updateSelection();
 });
+$('choose-folder').addEventListener('click',openFolderDialog);
+$('folder-filter').addEventListener('input',renderFolderList);
+$('folder-list').addEventListener('click',event => {
+  const item = event.target.closest('.folder-item');
+  if (!item) return;
+  folderSelection = item.dataset.path || '';
+  for (const option of $('folder-list').querySelectorAll('.folder-item')) option.setAttribute('aria-selected', String(option === item));
+});
+$('folder-list').addEventListener('dblclick',event => {
+  if (event.target.closest('.folder-item')) applyFolderSelection();
+});
+$('folder-root').addEventListener('click',() => {
+  folderSelection = '';
+  for (const option of $('folder-list').querySelectorAll('.folder-item')) option.setAttribute('aria-selected', String((option.dataset.path || '') === ''));
+});
+$('folder-cancel').addEventListener('click',() => $('folder-dialog').close());
+$('folder-apply').addEventListener('click',applyFolderSelection);
 $('apply-path').addEventListener('click',async () => {
   const hash=$('pack').value;
   if (!hash) return;
