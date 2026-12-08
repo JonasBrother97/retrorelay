@@ -31,6 +31,7 @@ def main():
     metadata = "3" * 40
     vita = "4" * 40
     psp = "5" * 40
+    xbox360 = "6" * 40
     vita_game = "No-Intro/Sony - PlayStation Vita (PSN) (Content)/Example (Europe).zip"
     files = {
         ps1: [dict(index=1, name="pack/Example (USA).zip", progress=0, priority=0, size=0),
@@ -43,6 +44,7 @@ def main():
         vita: [dict(index=8,name=vita_game,progress=1,priority=1,size=0)],
         psp: [dict(index=6, name="Minerva_Myrient/Redump/Sony - PlayStation Portable/Example (Europe).zip", progress=0, priority=0, size=12),
               dict(index=7, name="Minerva_Myrient/Redump/Sony - PlayStation Portable/Example II (USA).zip", progress=0, priority=0, size=13)],
+        xbox360: [dict(index=10, name="Minerva_Myrient/Redump/Microsoft - Xbox 360/Example (USA).zip", progress=0, priority=0, size=14)],
     }
     torrents = {
         ps1: dict(hash=ps1, name="Sony PlayStation", state="stoppedDL", save_path="/downloads/torrents/ps1"),
@@ -50,6 +52,7 @@ def main():
     }
     torrents[vita] = dict(hash=vita, name="Minerva_Myrient", state="uploading", save_path="/downloads/torrents/vita")
     torrents[psp] = dict(hash=psp, name="Minerva_Myrient", state="stoppedDL", save_path="/downloads/torrents/psp")
+    torrents[xbox360] = dict(hash=xbox360, name="Minerva_Myrient", state="stoppedDL", save_path="/downloads/torrents/xbox360")
     mutations = []
 
     class Qbit(BaseHTTPRequestHandler):
@@ -140,6 +143,7 @@ def main():
             conn.execute("INSERT INTO jobs VALUES(?,9,'Previous','ready',1,'ps2/Previous')", (ps2,))
             conn.execute("CREATE TABLE packs(hash TEXT PRIMARY KEY,platform TEXT NOT NULL,name TEXT NOT NULL,pending INTEGER NOT NULL)")
             conn.execute("INSERT INTO packs VALUES(?,?,'Minerva_Myrient',0)", (psp, ""))
+            conn.execute("INSERT INTO packs VALUES(?,?,'',0)", (xbox360, ""))
         port = available_port()
         env = dict(os.environ, QBIT_URL=f"http://127.0.0.1:{client.server_port}", QBIT_API_KEY="fixture",
             RELAY_DB=str(db), PORT=str(port), DOWNLOADS_DIR=str(root / "downloads"), BATOCERA_ROMS_DIR=str(root / "roms"),
@@ -196,6 +200,11 @@ def main():
                 assert exc.code == 404
             else:
                 raise AssertionError("renamed an unknown pack")
+            wait_for(lambda: next(p for p in req("/api/packs") if p["hash"] == xbox360)["platform"] == "xbox360")
+            xbox = req("/api/files?" + urlencode(dict(pack=xbox360)))
+            assert xbox["pack_name"] == "Microsoft - Xbox 360"
+            assert xbox["items"][0]["platform"] == "xbox360"
+            assert xbox["items"][0]["action"] == "extract"
             try:
                 req("/api/packs", b"https://127.0.0.1/example.torrent")
             except HTTPError as exc:

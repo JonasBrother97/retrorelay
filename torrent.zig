@@ -14,6 +14,8 @@ pub const platforms = [_]Platform{
     .{ .id = "megadrive", .name = "Mega Drive / Genesis", .aliases = &.{ "mega drive", "megadrive", "genesis" }, .formats = &.{ ".md", ".bin", ".gen", ".smd" }, .zip = true },
     .{ .id = "gamecube", .name = "GameCube", .aliases = &.{ "gamecube", "game cube" }, .formats = &.{ ".rvz", ".iso", ".gcm" } },
     .{ .id = "switch", .name = "Nintendo Switch", .aliases = &.{ "nintendo switch", "switch" }, .formats = &.{ ".nsp", ".xci" } },
+    .{ .id = "xbox360", .name = "Xbox 360", .aliases = &.{ "xbox 360", "xbox360" }, .formats = &.{ ".iso", ".xex", ".xbox360" } },
+    .{ .id = "xbox", .name = "Xbox", .aliases = &.{"xbox"}, .formats = &.{ ".iso", ".squashfs" } },
 };
 
 pub fn platform(id: []const u8) ?Platform {
@@ -170,6 +172,8 @@ test "Console detection prefers the most specific folder" {
     try std.testing.expectEqualStrings("gbc", try detect(a, "No-Intro/Nintendo - Game Boy Color/Example.zip", ""));
     try std.testing.expectEqualStrings("gb", try detect(a, "No-Intro/Nintendo - Game Boy/Example.zip", ""));
     try std.testing.expectEqualStrings("gba", try detect(a, "Nintendo - Game Boy Advance/Example.zip", ""));
+    try std.testing.expectEqualStrings("xbox360", try detect(a, "Redump/Microsoft - Xbox 360/Example.zip", ""));
+    try std.testing.expectEqualStrings("xbox", try detect(a, "Redump/Microsoft - Xbox/Example.zip", ""));
     try std.testing.expectEqualStrings("", try detect(a, "Sony - PlayStation 3/Example.zip", "Minerva_Myrient"));
     try std.testing.expectEqualStrings("psx", try detect(a, "Redump/Sony - PlayStation/Example.zip", ""));
     try std.testing.expectEqualStrings("ps2", try detect(a, "Redump/Sony - PlayStation 2/Example.zip", ""));

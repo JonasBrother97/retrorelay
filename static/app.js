@@ -70,19 +70,28 @@ function renderGames(items, active) {
     detail.style.display='block';
     text.append(name,detail);
     label.append(box,text);
-    const consoleSelect = element('select','','console');
-    consoleSelect.setAttribute('aria-label','Console para '+game.name);
-    consoleSelect.add(new Option('Escolha o console',''));
-    for (const p of options.platforms) consoleSelect.add(new Option(p.name,p.id));
-    consoleSelect.value = old?.platform ?? game.platform;
+    let control, platformValue;
+    if (game.platform) {
+      const labelText = options.platforms.find(p => p.id === game.platform)?.name || game.platform;
+      control = element('span',labelText,'console-fixed');
+      control.title = 'Console definido pelo pack';
+      platformValue = () => game.platform;
+    } else {
+      control = element('select','','console');
+      control.setAttribute('aria-label','Console para '+game.name);
+      control.add(new Option('Escolha o console',''));
+      for (const p of options.platforms) control.add(new Option(p.name,p.id));
+      control.value = old?.platform ?? '';
+      platformValue = () => control.value;
+    }
     const caption = () => {
       detail.textContent = [bytes(game.size), game.progress > 0 ? percent(game.progress) : '',
-        ...metadata(game.name), game.priority > 0 ? 'Marcado no qBittorrent' : '', actionFor(game,consoleSelect.value)].filter(Boolean).join(' · ');
+        ...metadata(game.name), game.priority > 0 ? 'Marcado no qBittorrent' : '', actionFor(game,platformValue())].filter(Boolean).join(' · ');
     };
     const change = () => {
       if (box.checked) {
         ignored.delete(k);
-        selected.set(k,{pack:active.pack,index:game.index,name:game.name,size:game.size,platform:consoleSelect.value});
+        selected.set(k,{pack:active.pack,index:game.index,name:game.name,size:game.size,platform:platformValue()});
       } else {
         ignored.add(k);
         selected.delete(k);
@@ -92,8 +101,8 @@ function renderGames(items, active) {
     };
     caption();
     box.addEventListener('change',change);
-    consoleSelect.addEventListener('change',change);
-    card.append(label,consoleSelect);
+    if (!game.platform) control.addEventListener('change',change);
+    card.append(label,control);
     $('games').append(card);
   }
   updateSelection();
