@@ -5,13 +5,21 @@
 <body>
 <header><div class="wrap brand"><span class="mark" aria-hidden="true">R</span><strong>RetroRelay</strong><a href="#queue">Fila <span id="badge">0</span></a></div></header>
 <main class="wrap">
+<section aria-labelledby="add-title">
+<h1 id="add-title">Biblioteca Batocera</h1>
+<form id="add-form" class="add-form"><label>Link do torrent<input id="torrent-link" type="text" placeholder="magnet: ou link HTTPS do .torrent" maxlength="16384"></label><button type="submit">Adicionar</button></form>
+<label class="file-control">Ou abra um arquivo .torrent<input id="torrent-file" type="file" accept=".torrent,application/x-bittorrent"></label>
+<p id="add-status" role="status"></p>
+</section>
 <section class="library" aria-labelledby="library-title">
-<h1 id="library-title">Biblioteca Batocera</h1>
+<h2 id="library-title">Jogos no pack</h2>
 <form id="search-form"><label>Pack<select id="pack" required></select></label>
 <label>Jogo<input id="query" type="search" placeholder="Ex.: God of War" maxlength="200"></label><button type="submit">Buscar</button></form>
+<div class="destination"><label>Onde vou jogar<select id="destination"></select></label><p id="paths" class="meta"></p></div>
 <p id="status" role="status"></p>
 <div id="games"></div>
 <nav id="pagination" aria-label="Páginas"><button id="prev" type="button">Anterior</button><button id="next" type="button">Próxima</button></nav>
+<div class="selection"><span id="count"></span><button class="action" id="send" type="button" disabled>Baixar e preparar seleção</button></div>
 </section>
 <section id="queue" aria-labelledby="queue-title"><h2 id="queue-title">Fila de importação</h2><p id="queue-status" role="status"></p><div id="jobs"></div></section>
 </main>

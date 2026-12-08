@@ -10,7 +10,7 @@ RUN curl --proto '=https' --proto-redir '=https' -fsSL \
     && echo "${ZIG_SHA256}  /tmp/zig.tar.xz" | sha256sum -c - \
     && mkdir /opt/zig && tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1
 WORKDIR /src
-COPY Makefile bindings.h main.zig ./
+COPY Makefile bindings.h main.zig torrent.zig ./
 COPY static/ static/
 RUN make ZIG=/opt/zig/zig
 

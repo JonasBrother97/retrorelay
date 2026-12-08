@@ -12,12 +12,12 @@ A self-hosted **qBittorrent → Batocera** companion written in **Zig**.
 
 ## How it works
 
-1. Add the MiNERVA pack to qBittorrent and make sure its metadata is available. Add its hash and platform to RetroRelay's configuration.
-2. Search the pack by filename and choose a game. RetroRelay raises the priority of the chosen file while preserving existing selections.
-3. RetroRelay waits for that file to reach 100%, even when the torrent itself was already reported as complete.
-4. It copies playable disc images or extracts ZIP archives, then publishes the completed game folder to `roms/psx` or `roms/ps2`. Refresh the game list from Batocera after the job is ready.
+1. Paste a magnet or direct HTTPS torrent link, upload a `.torrent` file, or open an existing configured pack.
+2. Review the console, filename tags, size and estimated action for each game. Select the files you want and choose an output destination.
+3. RetroRelay waits for each selected file to reach 100%, even when the torrent itself was already reported as complete.
+4. It copies playable files or extracts disc ZIPs, then publishes the completed game folder. Refresh the game list from Batocera after the job is ready.
 
-The original stays in qBittorrent for seeding. A stopped pack with other incomplete files selected requires a selection review in qBittorrent before RetroRelay will start it. A conflicting destination is reported for manual resolution, and archive paths and PS1 CUE references are validated before publishing.
+New magnets fetch metadata before stopping, and new packs stay stopped while RetroRelay deselects their files. Existing packs retain their selections. Links are limited to explicit HTTPS hosts and the downloader does not follow redirects. Use an uploaded `.torrent` for other sources. The original stays in qBittorrent for seeding. A stopped pack with other incomplete files selected requires a selection review in qBittorrent before RetroRelay will start it. A conflicting destination is reported for manual resolution, and archive paths and PS1 CUE references are validated before publishing.
 
 ## Getting started
 
@@ -51,7 +51,10 @@ Set these values in your environment or in an untracked `.env` for Docker:
 | --- | --- |
 | `QBIT_URL` | qBittorrent Web API base URL, reachable from RetroRelay |
 | `QBIT_API_KEY` | qBittorrent Web API bearer key, kept outside Git |
-| `RELAY_PACKS` | JSON array of objects with `hash`, `platform` (`psx` or `ps2`) and display `name` |
+| `RELAY_PACKS` | Optional existing packs, as a JSON array with `hash`, `platform` and display `name` |
+| `RELAY_DESTINATIONS` | Optional JSON array of extra destinations with unique `id`, `label`, mounted `root` and optional display path `display` |
+| `BATOCERA_ROMS_LABEL` | Optional host path shown in the interface for the default Batocera destination |
+| `TORRENT_LINK_HOSTS` | Comma-separated HTTPS domains for direct links, defaults to the MiNERVA Archive domains |
 | `QBIT_DOWNLOADS_ROOT` | Path prefix as reported by qBittorrent, default `/downloads/torrents` |
 | `DOWNLOADS_DIR` | Mount corresponding to that path prefix, default `/downloads` in Docker |
 | `BATOCERA_ROMS_DIR` | Batocera ROM tree, default `/roms` in Docker |
@@ -64,7 +67,11 @@ Example pack configuration:
 RELAY_PACKS=[{"hash":"0123456789abcdef0123456789abcdef01234567","platform":"ps2","name":"Redump • PlayStation 2"}]
 ```
 
-The first release focuses on existing PS1/PS2 torrent packs, ZIP disc images and supported unarchived disc formats. Use the qBittorrent Web UI to manage the torrents themselves. Only GitHub and manual container publication are planned for this initial phase. Automated deployments and image scans such as Trivy can follow once the release process is stable.
+RetroRelay supports PS1, PS2, NES, SNES, Game Boy Advance, Mega Drive, GameCube and Switch. Console detection checks the pack and file paths, with a manual override. Region, revision, disc number and language tags come from filenames. Supported cartridge ZIPs pass through unchanged. Disc archives are extracted and PS1 CUE tracks within the ZIP are validated. Separate disc archives remain separate game folders. Switch game files are copied or extracted, while emulator-specific update and DLC installation remains in the emulator.
+
+Torrent ingestion supports BitTorrent v1 (including v1-compatible hybrids). Use qBittorrent to configure trackers, seed settings or custom pack layouts. A magnet needs a peer to obtain metadata. The generic destination uses the same platform subdirectories as Batocera for an operator-managed folder.
+
+Run `make && python3 tests/smoke.py` for a local test with a qBittorrent fixture. The container image is published manually. Automated deployments and image scans such as Trivy can follow once the release process is stable.
 
 ## References
 

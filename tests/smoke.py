@@ -1,0 +1,184 @@
+"""Smoke-test the compiled server with an in-process qBittorrent API fixture."""
+from hashlib import sha1
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import socket
+import sqlite3
+import subprocess
+import tempfile
+import threading
+import time
+from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.request import Request, urlopen
+import zipfile
+
+
+def available_port():
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        return listener.getsockname()[1]
+
+
+def main():
+    ps1 = "1" * 40
+    info = b"d4:name12:Nintendo GBA6:pieces20:00000000000000000000e"
+    uploaded = b"d4:info" + info + b"e"
+    gba = sha1(info).hexdigest()
+    ps2 = "2" * 40
+    metadata = "3" * 40
+    files = {
+        ps1: [dict(index=1, name="pack/Example (USA).zip", progress=0, priority=0, size=0),
+              dict(index=2, name="pack/Existing.chd", progress=1, priority=1, size=10)],
+        ps2: [dict(index=4, name="Example II.iso", progress=1, priority=1, size=11),
+              dict(index=5, name="Unsafe.zip", progress=1, priority=1, size=0)],
+        gba: [dict(index=0, name="Example GBA.zip", progress=0, priority=1, size=0)],
+        metadata: [],
+    }
+    torrents = {
+        ps1: dict(hash=ps1, name="Sony PlayStation", state="stoppedDL", save_path="/downloads/torrents/ps1"),
+        ps2: dict(hash=ps2, name="Sony PlayStation 2", state="uploading", save_path="/downloads/torrents/ps2"),
+    }
+    mutations = []
+
+    class Qbit(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            assert self.headers["Authorization"] == "Bearer fixture"
+            url = urlsplit(self.path)
+            result = list(torrents.values()) if url.path.endswith("/info") else files[parse_qs(url.query)["hash"][0]]
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(result).encode())
+
+        def do_POST(self):
+            assert self.headers["Authorization"] == "Bearer fixture"
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            endpoint = self.path.rsplit("/", 1)[-1]
+            action = parse_qs(body.decode(errors="ignore"))
+            if endpoint == "add":
+                if self.headers["Content-Type"].startswith("multipart/form-data"):
+                    assert uploaded in body and b"retrorelay-" + gba.encode() in body
+                    assert b'name="stopped"\r\n\r\ntrue' in body
+                    torrents[gba] = dict(hash=gba, name="Nintendo GBA", state="stoppedDL",
+                        tags="retrorelay-" + gba, save_path="/downloads/torrents/retrorelay/" + gba[:12])
+                else:
+                    assert action["stopCondition"] == ["MetadataReceived"]
+                    assert action["urls"] == ["magnet:?xt=urn:btih:" + metadata]
+                    torrents[metadata] = dict(hash=metadata, name="Unknown", state="metaDL",
+                        tags="retrorelay-" + metadata, save_path="/downloads/torrents/retrorelay/" + metadata[:12])
+            elif endpoint == "filePrio":
+                for index in action["id"][0].split("|"):
+                    row = next(x for x in files[action["hash"][0]] if x["index"] == int(index))
+                    row["priority"] = int(action["priority"][0])
+            elif endpoint == "start":
+                assert action["hashes"] in ([ps1], [gba])
+                for row in files[action["hashes"][0]]:
+                    if row["priority"]:
+                        row["progress"] = 1
+            else:
+                raise AssertionError(endpoint)
+            mutations.append((endpoint, action))
+            self.send_response(200)
+            self.end_headers()
+
+    client = ThreadingHTTPServer(("127.0.0.1", 0), Qbit)
+    threading.Thread(target=client.serve_forever, daemon=True).start()
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        gba_path = root / "downloads/retrorelay" / gba[:12]
+        for p in [root / "downloads/ps1/pack", root / "downloads/ps2", root / "roms/psx", root / "roms/ps2", root / "generic", gba_path]:
+            p.mkdir(parents=True)
+        archive = root / "downloads/ps1/pack/Example (USA).zip"
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("Disc/game.cue", 'FILE "track.bin" BINARY\n TRACK 01 MODE2/2352\n')
+            z.writestr("Disc/track.bin", b"disc-fixture")
+        files[ps1][0]["size"] = archive.stat().st_size
+        (root / "downloads/ps2/Example II.iso").write_bytes(b"fixture-iso")
+        unsafe = root / "downloads/ps2/Unsafe.zip"
+        with zipfile.ZipFile(unsafe, "w") as z:
+            z.writestr("../is-not-safe.iso", "no")
+        files[ps2][1]["size"] = unsafe.stat().st_size
+        with zipfile.ZipFile(gba_path / "Example GBA.zip", "w") as z:
+            z.writestr("game.gba", b"fixture")
+        files[gba][0]["size"] = (gba_path / "Example GBA.zip").stat().st_size
+        db = root / "relay.db"
+        with sqlite3.connect(db) as conn:
+            conn.execute("CREATE TABLE jobs(hash TEXT NOT NULL,idx INTEGER NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL,progress REAL NOT NULL,detail TEXT NOT NULL,UNIQUE(hash,idx))")
+            conn.execute("INSERT INTO jobs VALUES(?,9,'Previous','ready',1,'ps2/Previous')", (ps2,))
+        port = available_port()
+        env = dict(os.environ, QBIT_URL=f"http://127.0.0.1:{client.server_port}", QBIT_API_KEY="fixture",
+            RELAY_DB=str(db), PORT=str(port), DOWNLOADS_DIR=str(root / "downloads"), BATOCERA_ROMS_DIR=str(root / "roms"),
+            RELAY_PACKS=json.dumps([dict(hash=ps1, platform="psx", name="PS1"), dict(hash=ps2, platform="ps2", name="PS2")]),
+            RELAY_DESTINATIONS=json.dumps([dict(id="folder", label="Generic", root=str(root / "generic"))]))
+        proc = subprocess.Popen(["./retrorelay"], env=env)
+
+        def req(path, data=None, content="text/plain", guard=True):
+            headers = {"Content-Type": content}
+            if guard:
+                headers["X-RetroRelay"] = "1"
+            with urlopen(Request(f"http://127.0.0.1:{port}" + path, data=data, headers=headers), timeout=10) as response:
+                return json.load(response)
+
+        def enqueue(pack, index, destination="batocera"):
+            return req("/api/jobs?" + urlencode(dict(pack=pack,file=index,destination=destination)), b"")
+
+        def wait_for(predicate):
+            for _ in range(80):
+                try:
+                    if predicate():
+                        return
+                except URLError:
+                    pass
+                time.sleep(.25)
+            raise AssertionError("wait timed out")
+
+        try:
+            wait_for(lambda: req("/health")["ok"])
+            try:
+                req("/api/packs", b"https://127.0.0.1/example.torrent")
+            except HTTPError as exc:
+                assert exc.code == 400
+            else:
+                raise AssertionError("accepted untrusted URL")
+            try:
+                req("/api/jobs", b"", guard=False)
+            except HTTPError as exc:
+                assert exc.code == 403
+            else:
+                raise AssertionError("accepted unauthenticated browser mutation")
+            assert req("/api/jobs")[0]["destination"] == "batocera"
+            assert req("/api/packs", b"magnet:?xt=urn:btih:" + ps1.encode())["hash"] == ps1
+            assert req("/api/packs", b"magnet:?xt=urn:btih:" + metadata.encode())["pending"]
+            assert req("/api/packs", uploaded, "application/x-bittorrent")["hash"] == gba
+            wait_for(lambda: not next(p for p in req("/api/packs") if p["hash"] == gba)["pending"])
+            assert files[gba][0]["priority"] == 0
+            results = req("/api/files?" + urlencode(dict(pack=gba)))
+            assert results["items"][0]["platform"] == "gba"
+            assert results["items"][0]["action"] == "copy"
+            assert enqueue(ps1, 1)["ok"] and enqueue(ps2, 4)["ok"] and enqueue(ps2, 5)["ok"]
+            assert enqueue(gba, 0, "folder")["ok"]
+
+            def completed():
+                rows = {j["idx"]:j["state"] for j in req("/api/jobs")}
+                return rows == {9:"ready",1:"ready",4:"ready",5:"error",0:"ready"}
+
+            wait_for(completed)
+            assert (root / "roms/psx/Example (USA)/track.bin").read_bytes() == b"disc-fixture"
+            assert (root / "roms/ps2/Example II/Example II.iso").read_bytes() == b"fixture-iso"
+            assert (root / "generic/gba/Example GBA/Example GBA.zip").is_file()
+            assert not (root / "roms/ps2/Unsafe").exists()
+            assert files[ps1][1]["priority"] == 1 and archive.exists()
+            assert [event[0] for event in mutations].count("add") == 2
+            print("PASS: migration, magnet metadata-only, torrent upload, per-file selection, PS1 extraction, PS2 ISO, ZIP passthrough, generic destination and write validation.")
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+
+
+if __name__ == "__main__":
+    main()

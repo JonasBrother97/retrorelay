@@ -1,21 +1,25 @@
 const std = @import("std");
 const c = @import("bindings.zig");
+const media = @import("torrent.zig");
 const A = std.mem.Allocator;
 const eql = std.mem.eql;
-const Pack = struct { hash: []const u8, platform: []const u8, name: []const u8 };
-const Torrent = struct { hash: []const u8, save_path: []const u8, state: []const u8 };
-const Game = struct { index: u32, name: []const u8, progress: f64, priority: u8, size: u64 };
-const Job = struct { hash: []const u8, idx: u32, name: []const u8, state: []const u8, progress: f64, detail: []const u8 };
+const Pack = struct { hash: []const u8, platform: []const u8, name: []const u8, pending: bool = false };
+const Destination = struct { id: []const u8, label: []const u8, root: []const u8, display: []const u8 = "" };
+const Torrent = struct { hash: []const u8, save_path: []const u8, state: []const u8, name: []const u8 = "", tags: []const u8 = "" };
+const Game = struct { index: u32, name: []const u8, progress: f64, priority: u8, size: u64, platform: []const u8 = "", action: []const u8 = "" };
+const Job = struct { hash: []const u8, idx: u32, name: []const u8, state: []const u8, progress: f64, detail: []const u8, platform: []const u8, destination: []const u8 };
 const Config = struct {
     packs: []const Pack,
     url: []const u8,
     key: []const u8,
     remote: []const u8,
     downloads: []const u8,
-    roms: []const u8,
+    destinations: []Destination,
+    link_hosts: []const u8,
     db: [:0]const u8,
 };
 var cfg: Config = undefined;
+var add_lock: c.pthread_mutex_t = undefined;
 
 fn env(name: [*:0]const u8, default: []const u8) []const u8 {
     const p = c.getenv(name);
@@ -37,6 +41,10 @@ fn bodyWrite(ptr: ?*anyopaque, size: usize, count: usize, ctx: ?*anyopaque) call
 }
 
 fn qbit(a: A, endpoint: []const u8, form: ?[]const u8) ![]const u8 {
+    return qbitRequest(a, endpoint, form, null);
+}
+
+fn qbitRequest(a: A, endpoint: []const u8, form: ?[]const u8, upload: ?[]const u8) ![]const u8 {
     const h = c.curl_easy_init() orelse return error.QbitUnavailable;
     defer c.curl_easy_cleanup(h);
     const url = try std.fmt.allocPrintSentinel(a, "{s}/api/v2/torrents/{s}", .{ cfg.url, endpoint }, 0);
@@ -49,7 +57,25 @@ fn qbit(a: A, endpoint: []const u8, form: ?[]const u8) ![]const u8 {
     _ = c.curl_easy_setopt(h, c.CURLOPT_TIMEOUT, @as(c_long, 20));
     _ = c.curl_easy_setopt(h, c.CURLOPT_WRITEFUNCTION, &bodyWrite);
     _ = c.curl_easy_setopt(h, c.CURLOPT_WRITEDATA, &body);
-    if (form) |fields| {
+    const mime = if (upload != null) c.curl_mime_init(h) else null;
+    defer if (mime != null) c.curl_mime_free(mime);
+    if (upload) |file| {
+        if (mime == null) return error.OutOfMemory;
+        const part = c.curl_mime_addpart(mime) orelse return error.OutOfMemory;
+        if (c.curl_mime_name(part, "torrents") != c.CURLE_OK or
+            c.curl_mime_filename(part, "upload.torrent") != c.CURLE_OK or
+            c.curl_mime_data(part, file.ptr, file.len) != c.CURLE_OK) return error.QbitUnavailable;
+        var fields = std.mem.splitScalar(u8, form orelse "", '&');
+        while (fields.next()) |field| {
+            const eq = std.mem.indexOfScalar(u8, field, '=') orelse continue;
+            const value = try a.dupeSentinel(u8, field[eq + 1 ..], 0);
+            const name = try a.dupeSentinel(u8, field[0..eq], 0);
+            const field_part = c.curl_mime_addpart(mime) orelse return error.OutOfMemory;
+            if (c.curl_mime_name(field_part, name.ptr) != c.CURLE_OK or
+                c.curl_mime_data(field_part, value.ptr, value.len) != c.CURLE_OK) return error.QbitUnavailable;
+        }
+        _ = c.curl_easy_setopt(h, c.CURLOPT_MIMEPOST, mime);
+    } else if (form) |fields| {
         _ = c.curl_easy_setopt(h, c.CURLOPT_POSTFIELDS, (try a.dupeSentinel(u8, fields, 0)).ptr);
     }
     var status: c_long = 0;
@@ -64,9 +90,156 @@ fn files(a: A, hash: []const u8) ![]Game {
     return jsonParse([]Game, a, try qbit(a, endpoint, null));
 }
 
-fn packFor(hash: []const u8) ?Pack {
-    for (cfg.packs) |pack| if (eql(u8, pack.hash, hash)) return pack;
+fn packsAt(a: A) ![]Pack {
+    const db = try openDb();
+    defer _ = c.sqlite3_close(db);
+    const s = try statement(db, "SELECT hash,platform,name,pending FROM packs ORDER BY rowid");
+    defer _ = c.sqlite3_finalize(s);
+    var out: std.ArrayList(Pack) = .empty;
+    try out.appendSlice(a, cfg.packs);
+    while (true) {
+        const result = c.sqlite3_step(s);
+        if (result == c.SQLITE_DONE) break;
+        if (result != c.SQLITE_ROW) return error.Database;
+        const hash = try col(a, s, 0);
+        var exists = false;
+        for (cfg.packs) |p| if (eql(u8, p.hash, hash)) {
+            exists = true;
+            break;
+        };
+        if (!exists) try out.append(a, .{ .hash = hash, .platform = try col(a, s, 1), .name = try col(a, s, 2), .pending = c.sqlite3_column_int(s, 3) != 0 });
+    }
+    return out.items;
+}
+
+fn packFor(a: A, hash: []const u8) !?Pack {
+    for (try packsAt(a)) |pack| if (eql(u8, pack.hash, hash)) return pack;
     return null;
+}
+
+fn savePack(pack: Pack) !void {
+    const db = try openDb();
+    defer _ = c.sqlite3_close(db);
+    const s = try statement(db, "INSERT INTO packs VALUES(?,?,?,?) ON CONFLICT(hash) DO UPDATE SET platform=excluded.platform,name=excluded.name,pending=excluded.pending");
+    defer _ = c.sqlite3_finalize(s);
+    bind(s, 1, pack.hash);
+    bind(s, 2, pack.platform);
+    bind(s, 3, pack.name);
+    _ = c.sqlite3_bind_int(s, 4, @intFromBool(pack.pending));
+    if (c.sqlite3_step(s) != c.SQLITE_DONE) return error.Database;
+}
+
+fn destinationFor(id: []const u8) ?Destination {
+    for (cfg.destinations) |d| if (eql(u8, d.id, id)) return d;
+    return null;
+}
+
+fn migrate(db: *c.sqlite3) !void {
+    const old = "CREATE TABLE IF NOT EXISTS jobs(hash TEXT NOT NULL,idx INTEGER NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL,progress REAL NOT NULL,detail TEXT NOT NULL,UNIQUE(hash,idx))";
+    const new = "CREATE TABLE jobs_v2(hash TEXT NOT NULL,idx INTEGER NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL,progress REAL NOT NULL,detail TEXT NOT NULL,platform TEXT NOT NULL,destination TEXT NOT NULL,UNIQUE(hash,idx,destination))";
+    if (c.sqlite3_exec(db, old, null, null, null) != c.SQLITE_OK or
+        c.sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS packs(hash TEXT PRIMARY KEY,platform TEXT NOT NULL,name TEXT NOT NULL,pending INTEGER NOT NULL)", null, null, null) != c.SQLITE_OK) return error.Database;
+    const s = try statement(db, "SELECT 1 FROM pragma_table_info('jobs') WHERE name='destination'");
+    const result = c.sqlite3_step(s);
+    _ = c.sqlite3_finalize(s);
+    if (result == c.SQLITE_ROW) return;
+    if (result != c.SQLITE_DONE or c.sqlite3_exec(db, "BEGIN IMMEDIATE;" ++ new ++ ";INSERT INTO jobs_v2 SELECT *, '', 'batocera' FROM jobs;DROP TABLE jobs;ALTER TABLE jobs_v2 RENAME TO jobs;COMMIT;", null, null, null) != c.SQLITE_OK) return error.Database;
+}
+
+fn fetchTorrent(a: A, url: []const u8) ![]const u8 {
+    const parsed = std.Uri.parse(url) catch return error.InvalidTorrentLink;
+    if (!eql(u8, parsed.scheme, "https") or parsed.user != null or parsed.password != null or parsed.port != null) return error.InvalidTorrentLink;
+    const host = (parsed.host orelse return error.InvalidTorrentLink).percent_encoded;
+    var list = std.mem.splitScalar(u8, cfg.link_hosts, ',');
+    while (list.next()) |allowed| {
+        if (std.ascii.eqlIgnoreCase(host, std.mem.trim(u8, allowed, " "))) break;
+    } else return error.InvalidTorrentLink;
+    const h = c.curl_easy_init() orelse return error.InvalidTorrentLink;
+    defer c.curl_easy_cleanup(h);
+    const full = try a.dupeSentinel(u8, url, 0);
+    var body: Body = .{ .alloc = a };
+    _ = c.curl_easy_setopt(h, c.CURLOPT_URL, full.ptr);
+    _ = c.curl_easy_setopt(h, c.CURLOPT_PROTOCOLS_STR, @as([*:0]const u8, "https"));
+    _ = c.curl_easy_setopt(h, c.CURLOPT_TIMEOUT, @as(c_long, 30));
+    _ = c.curl_easy_setopt(h, c.CURLOPT_WRITEFUNCTION, &bodyWrite);
+    _ = c.curl_easy_setopt(h, c.CURLOPT_WRITEDATA, &body);
+    var status: c_long = 0;
+    if (c.curl_easy_perform(h) != c.CURLE_OK or c.curl_easy_getinfo(h, c.CURLINFO_RESPONSE_CODE, &status) != c.CURLE_OK or status != 200)
+        return error.InvalidTorrentLink;
+    return body.data.items;
+}
+
+fn encoded(a: A, input: []const u8) ![]const u8 {
+    const h = c.curl_easy_init() orelse return error.QbitUnavailable;
+    defer c.curl_easy_cleanup(h);
+    const e = c.curl_easy_escape(h, input.ptr, @intCast(input.len));
+    if (e == null) return error.QbitUnavailable;
+    defer c.curl_free(e);
+    return a.dupe(u8, std.mem.span(e));
+}
+
+fn owned(a: A, torrent: Torrent) !bool {
+    const tag = try std.fmt.allocPrint(a, "retrorelay-{s}", .{torrent.hash});
+    var tags = std.mem.splitScalar(u8, torrent.tags, ',');
+    while (tags.next()) |item| if (eql(u8, std.mem.trim(u8, item, " "), tag)) return true;
+    return false;
+}
+
+fn addTorrent(a: A, raw: []const u8, upload: bool) !Pack {
+    if (c.pthread_mutex_lock(&add_lock) != 0) return error.Database;
+    defer _ = c.pthread_mutex_unlock(&add_lock);
+    const link = if (upload) "" else std.mem.trim(u8, raw, " \r\n\t");
+    if (link.len > 16384 or std.mem.indexOfAny(u8, link, "\r\n\x00") != null) return error.InvalidTorrentLink;
+    const magnet = std.mem.startsWith(u8, link, "magnet:");
+    const bytes = if (upload) raw else if (magnet) null else try fetchTorrent(a, link);
+    const hash = if (bytes) |data| try media.torrentHash(a, data) else try media.magnetHash(a, link);
+    if (try packFor(a, hash)) |pack| return pack;
+    const torrents = try jsonParse([]Torrent, a, try qbit(a, "info", null));
+    for (torrents) |t| {
+        if (!eql(u8, t.hash, hash)) continue;
+        if (!eql(u8, t.save_path, cfg.remote) and !nested(cfg.remote, t.save_path)) return error.InvalidSavePath;
+        const entry: Pack = .{ .hash = hash, .platform = "", .name = t.name, .pending = try owned(a, t) };
+        try savePack(entry);
+        return entry;
+    }
+    const save = try std.fmt.allocPrint(a, "{s}/retrorelay/{s}", .{ cfg.remote, hash[0..12] });
+    const form = if (magnet)
+        try std.fmt.allocPrint(a, "urls={s}&stopped=false&stopCondition=MetadataReceived&autoTMM=false&tags=retrorelay-{s}&savepath={s}", .{ try encoded(a, link), hash, try encoded(a, save) })
+    else
+        try std.fmt.allocPrint(a, "stopped=true&autoTMM=false&tags=retrorelay-{s}&savepath={s}", .{ hash, save });
+    const result = try qbitRequest(a, "add", form, bytes);
+    if (std.ascii.startsWithIgnoreCase(result, "fails")) return error.InvalidTorrent;
+    const entry: Pack = .{ .hash = hash, .name = "Novo torrent", .platform = "", .pending = true };
+    try savePack(entry);
+    return entry;
+}
+
+fn stopped(t: Torrent) bool {
+    return std.mem.startsWith(u8, t.state, "stopped") or std.mem.startsWith(u8, t.state, "paused");
+}
+
+fn stagePack(a: A, pack: Pack, t: Torrent) !void {
+    if (!stopped(t) or !try owned(a, t)) return;
+    const entries = try files(a, t.hash);
+    if (entries.len == 0) return;
+    var ids: std.ArrayList(u8) = .empty;
+    var count: usize = 0;
+    for (entries) |game| {
+        if (game.priority == 0) continue;
+        if (ids.items.len != 0) try ids.append(a, '|');
+        try ids.appendSlice(a, try std.fmt.allocPrint(a, "{d}", .{game.index}));
+        count += 1;
+        if (count % 200 == 0) {
+            _ = try qbit(a, "filePrio", try std.fmt.allocPrint(a, "hash={s}&id={s}&priority=0", .{ t.hash, ids.items }));
+            ids.clearRetainingCapacity();
+        }
+    }
+    if (ids.items.len != 0) _ = try qbit(a, "filePrio", try std.fmt.allocPrint(a, "hash={s}&id={s}&priority=0", .{ t.hash, ids.items }));
+    var ready = pack;
+    ready.pending = false;
+    ready.name = t.name;
+    ready.platform = try media.detect(a, "", t.name);
+    try savePack(ready);
 }
 
 fn safeRelative(path: []const u8) bool {
@@ -82,13 +255,19 @@ fn eqExt(name: []const u8, extension: []const u8) bool {
     return std.ascii.eqlIgnoreCase(std.fs.path.extension(name), extension);
 }
 
-fn direct(name: []const u8, platform: []const u8) bool {
-    return eqExt(name, ".chd") or eqExt(name, ".iso") or
-        (if (eql(u8, platform, "psx")) eqExt(name, ".pbp") else eqExt(name, ".cso") or eqExt(name, ".zso"));
+fn direct(name: []const u8, id: []const u8) bool {
+    const p = media.platform(id) orelse return false;
+    if (p.zip and eqExt(name, ".zip")) return true;
+    for (p.formats) |extension| if (eqExt(name, extension)) return true;
+    return false;
 }
 
-fn supported(game: Game, pack: Pack) bool {
-    return safeRelative(game.name) and (eqExt(game.name, ".zip") or direct(game.name, pack.platform));
+fn supported(game: Game, platform: []const u8) bool {
+    if (!safeRelative(game.name)) return false;
+    if (eqExt(game.name, ".zip")) return true;
+    if (platform.len > 0) return direct(game.name, platform);
+    for (media.platforms) |p| if (direct(game.name, p.id)) return true;
+    return false;
 }
 
 fn openDb() !*c.sqlite3 {
@@ -133,30 +312,35 @@ fn jobs(a: A, active: bool) ![]Job {
             .state = try col(a, s, 3),
             .progress = c.sqlite3_column_double(s, 4),
             .detail = try col(a, s, 5),
+            .platform = try col(a, s, 6),
+            .destination = try col(a, s, 7),
         });
     }
     return out.items;
 }
-fn putJob(hash: []const u8, game: Game) !void {
+fn putJob(hash: []const u8, game: Game, platform: []const u8, destination: []const u8) !void {
     const db = try openDb();
     defer _ = c.sqlite3_close(db);
-    const s = try statement(db, "INSERT INTO jobs VALUES(?,?,?,'queued',0,'') ON CONFLICT(hash,idx) DO UPDATE SET state='queued',detail='' WHERE jobs.state='error' AND jobs.name=excluded.name");
+    const s = try statement(db, "INSERT INTO jobs VALUES(?,?,?,'queued',0,'',?,?) ON CONFLICT(hash,idx,destination) DO UPDATE SET state='queued',detail='',platform=excluded.platform WHERE jobs.state='error' AND jobs.name=excluded.name");
     defer _ = c.sqlite3_finalize(s);
     bind(s, 1, hash);
     _ = c.sqlite3_bind_int64(s, 2, game.index);
     bind(s, 3, game.name);
+    bind(s, 4, platform);
+    bind(s, 5, destination);
     if (c.sqlite3_step(s) != c.SQLITE_DONE) return error.Database;
 }
 fn update(job: Job, state: []const u8, progress: f64, detail: []const u8) void {
     const db = openDb() catch return;
     defer _ = c.sqlite3_close(db);
-    const s = statement(db, "UPDATE jobs SET state=?,progress=?,detail=? WHERE hash=? AND idx=?") catch return;
+    const s = statement(db, "UPDATE jobs SET state=?,progress=?,detail=? WHERE hash=? AND idx=? AND destination=?") catch return;
     defer _ = c.sqlite3_finalize(s);
     bind(s, 1, state);
     _ = c.sqlite3_bind_double(s, 2, progress);
     bind(s, 3, detail);
     bind(s, 4, job.hash);
     _ = c.sqlite3_bind_int64(s, 5, job.idx);
+    bind(s, 6, job.destination);
     _ = c.sqlite3_step(s);
 }
 
@@ -291,15 +475,17 @@ fn extract(a: A, src: [:0]const u8, stage: [:0]const u8, platform: []const u8) !
     for (names.items) |name| if (eqExt(name, ".cue")) try checkCue(a, stage, name);
 }
 
-fn publish(a: A, job: Job, t: Torrent, game: Game, pack: Pack) !void {
-    const parent = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ cfg.roms, pack.platform }, 0);
+fn publish(a: A, job: Job, t: Torrent, game: Game, platform: []const u8) !void {
+    const target = destinationFor(job.destination) orelse return error.InvalidDestination;
+    const parent = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ target.root, platform }, 0);
+    _ = c.mkdir(parent.ptr, 0o755);
     if (!eql(u8, try real(a, parent), parent)) return error.UnsafePath;
     const stem = std.fs.path.stem(std.fs.path.basename(job.name));
     if (!safeRelative(stem)) return error.UnsafePath;
     const dest = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ parent, stem }, 0);
     const marker = try std.fmt.allocPrint(a, "{s}:{d}", .{ job.hash, job.idx });
     const proof = try std.fmt.allocPrintSentinel(a, "{s}/.retrorelay", .{dest}, 0);
-    const location = try std.fmt.allocPrint(a, "{s}/{s}", .{ pack.platform, stem });
+    const location = try std.fmt.allocPrint(a, "{s}/{s}/{s}", .{ target.display, platform, stem });
     var st: c.struct_stat = undefined;
     if (c.lstat(dest.ptr, &st) == 0) {
         if (!eql(u8, try real(a, dest), dest)) return error.DestinationExists;
@@ -331,8 +517,8 @@ fn publish(a: A, job: Job, t: Torrent, game: Game, pack: Pack) !void {
     if (c.mkdir(stage.ptr, 0o755) != 0) return error.WriteFailed;
     defer clearStage(a, stage);
     update(job, "preparing", 1, "");
-    if (eqExt(game.name, ".zip")) {
-        try extract(a, local, stage, pack.platform);
+    if (eqExt(game.name, ".zip") and !direct(game.name, platform)) {
+        try extract(a, local, stage, platform);
     } else {
         const copy = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ stage, std.fs.path.basename(game.name) }, 0);
         try copyImage(local, copy);
@@ -348,14 +534,14 @@ fn publish(a: A, job: Job, t: Torrent, game: Game, pack: Pack) !void {
     update(job, "ready", 1, location);
 }
 
-fn process(a: A, job: Job, torrent: Torrent, all: []Game, pack: Pack) !void {
+fn process(a: A, job: Job, torrent: Torrent, all: []Game, platform: []const u8) !void {
     for (all) |game| {
         if (game.index != job.idx) continue;
-        if (!eql(u8, job.name, game.name) or !supported(game, pack)) return error.FileChanged;
-        if (game.progress >= 1) return publish(a, job, torrent, game, pack);
+        if (!eql(u8, job.name, game.name) or !supported(game, platform)) return error.FileChanged;
+        if (game.progress >= 1) return publish(a, job, torrent, game, platform);
         if (eql(u8, job.state, "queued")) {
-            const stopped = std.mem.startsWith(u8, torrent.state, "stopped") or std.mem.startsWith(u8, torrent.state, "paused");
-            if (stopped) {
+            const was_stopped = stopped(torrent);
+            if (was_stopped) {
                 for (all) |other| if (other.index != job.idx and other.priority > 0 and other.progress < 1)
                     return error.OtherIncompleteFiles;
             }
@@ -363,7 +549,7 @@ fn process(a: A, job: Job, torrent: Torrent, all: []Game, pack: Pack) !void {
                 const form = try std.fmt.allocPrint(a, "hash={s}&id={d}&priority=1", .{ job.hash, job.idx });
                 _ = try qbit(a, "filePrio", form);
             }
-            if (stopped) {
+            if (was_stopped) {
                 const form = try std.fmt.allocPrint(a, "hashes={s}", .{job.hash});
                 _ = try qbit(a, "start", form);
             }
@@ -393,11 +579,23 @@ fn explain(err: anyerror) []const u8 {
 
 fn workOnce(a: A) !void {
     const pending = try jobs(a, true);
-    if (pending.len == 0) return;
+    const packs = try packsAt(a);
+    var has_pending = false;
+    for (packs) |pack| if (pack.pending) {
+        has_pending = true;
+        break;
+    };
+    if (pending.len == 0 and !has_pending) return;
     const torrents = try jsonParse([]Torrent, a, try qbit(a, "info", null));
+    for (packs) |pack| if (pack.pending) {
+        for (torrents) |t| if (eql(u8, t.hash, pack.hash)) {
+            stagePack(a, pack, t) catch {};
+            break;
+        };
+    };
     var catalog = std.StringHashMap([]Game).init(a);
     for (pending) |job| {
-        const pack = packFor(job.hash) orelse {
+        const pack = (try packFor(a, job.hash)) orelse {
             update(job, "error", job.progress, "Pack removido da configuração.");
             continue;
         };
@@ -415,7 +613,7 @@ fn workOnce(a: A) !void {
             try catalog.put(job.hash, list);
             break :blk list;
         };
-        process(a, job, torrent, entries, pack) catch |err| switch (err) {
+        process(a, job, torrent, entries, if (job.platform.len > 0) job.platform else pack.platform) catch |err| switch (err) {
             error.QbitUnavailable => {},
             error.PathUnavailable => update(job, "downloading", job.progress, explain(err)),
             else => update(job, "error", job.progress, explain(err)),
@@ -454,36 +652,75 @@ fn parameter(conn: *c.struct_MHD_Connection, key: [*:0]const u8) []const u8 {
     return if (value == null) "" else std.mem.span(value);
 }
 
-fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const u8, method: [*c]const u8, _: [*c]const u8, _: [*c]const u8, upload_size: [*c]usize, context: [*c]?*anyopaque) callconv(.c) c.enum_MHD_Result {
+const Upload = struct { bytes: std.ArrayList(u8) = .empty, rejected: bool = false };
+fn completed(_: ?*anyopaque, _: ?*c.struct_MHD_Connection, ctx: [*c]?*anyopaque, _: c.enum_MHD_RequestTerminationCode) callconv(.c) void {
+    if (ctx.*) |value| {
+        const body: *Upload = @ptrCast(@alignCast(value));
+        body.bytes.deinit(std.heap.page_allocator);
+        std.heap.page_allocator.destroy(body);
+        ctx.* = null;
+    }
+}
+fn sameOrigin(conn: *c.struct_MHD_Connection) bool {
+    const guard = c.MHD_lookup_connection_value(conn, c.MHD_HEADER_KIND, "X-RetroRelay");
+    return guard != null and eql(u8, std.mem.span(guard), "1");
+}
+
+fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const u8, method: [*c]const u8, _: [*c]const u8, data: [*c]const u8, upload_size: [*c]usize, context: [*c]?*anyopaque) callconv(.c) c.enum_MHD_Result {
     const conn = connection orelse return c.MHD_NO;
-    // MHD calls once at header arrival, then again after any body is consumed.
-    const Token = struct {
-        var received: u8 = 0;
-    };
+    const path = std.mem.span(url);
+    const verb = std.mem.span(method);
+    const post = eql(u8, verb, "POST");
     if (context.* == null) {
-        context.* = &Token.received;
+        const body = std.heap.page_allocator.create(Upload) catch return c.MHD_NO;
+        body.* = .{};
+        context.* = body;
         return c.MHD_YES;
     }
-    if (upload_size.* != 0) return c.MHD_NO;
+    const upload: *Upload = @ptrCast(@alignCast(context.*.?));
+    if (upload_size.* != 0) {
+        if (!post or !eql(u8, path, "/api/packs") or !sameOrigin(conn) or upload_size.* > 32 * 1024 * 1024 - upload.bytes.items.len) {
+            upload.rejected = true;
+        } else if (!upload.rejected) {
+            upload.bytes.appendSlice(std.heap.page_allocator, data[0..upload_size.*]) catch return c.MHD_NO;
+        }
+        upload_size.* = 0;
+        return c.MHD_YES;
+    }
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const path = std.mem.span(url);
-    const verb = std.mem.span(method);
+    if (post and !sameOrigin(conn)) return fail(a, conn, 403, "Origem da ação recusada.");
+    if (upload.rejected) return fail(a, conn, 413, "Arquivo muito grande ou envio inválido.");
+
     if (eql(u8, verb, "GET")) {
         if (eql(u8, path, "/")) return respond(conn, 200, "text/html; charset=utf-8", @embedFile("static/index.html"));
         if (eql(u8, path, "/style.css")) return respond(conn, 200, "text/css; charset=utf-8", @embedFile("static/style.css"));
         if (eql(u8, path, "/app.js")) return respond(conn, 200, "text/javascript; charset=utf-8", @embedFile("static/app.js"));
         if (eql(u8, path, "/health")) return sendJson(a, conn, 200, .{ .ok = true });
-        if (eql(u8, path, "/api/packs")) return sendJson(a, conn, 200, cfg.packs);
-        if (eql(u8, path, "/api/jobs")) {
-            const rows = jobs(a, false) catch return fail(a, conn, 500, "Banco de tarefas indisponível.");
-            return sendJson(a, conn, 200, rows);
+        if (eql(u8, path, "/api/packs")) return sendJson(a, conn, 200, packsAt(a) catch return fail(a, conn, 500, "Banco de packs indisponível."));
+        if (eql(u8, path, "/api/options")) {
+            return sendJson(a, conn, 200, .{ .platforms = media.platforms, .destinations = cfg.destinations });
         }
+        if (eql(u8, path, "/api/jobs")) {
+            return sendJson(a, conn, 200, jobs(a, false) catch return fail(a, conn, 500, "Banco de tarefas indisponível."));
+        }
+    }
+    if (post and eql(u8, path, "/api/packs")) {
+        const kind = c.MHD_lookup_connection_value(conn, c.MHD_HEADER_KIND, "Content-Type");
+        const binary = kind != null and eql(u8, std.mem.span(kind), "application/x-bittorrent");
+        const pack = addTorrent(a, upload.bytes.items, binary) catch |err| return switch (err) {
+            error.InvalidTorrentLink => fail(a, conn, 400, "Cole um magnet ou um link HTTPS direto de um domínio permitido. Para outras fontes, envie o arquivo .torrent."),
+            error.InvalidTorrent => fail(a, conn, 400, "Arquivo .torrent inválido ou magnet sem hash BitTorrent v1."),
+            error.InvalidSavePath => fail(a, conn, 409, "O pack existente usa uma pasta fora do volume montado."),
+            else => fail(a, conn, 502, "Não consegui registrar o torrent no qBittorrent."),
+        };
+        return sendJson(a, conn, 202, pack);
     }
     if (eql(u8, verb, "GET") and eql(u8, path, "/api/files")) {
         const hash = parameter(conn, "pack");
-        const pack = packFor(hash) orelse return fail(a, conn, 404, "Pack não configurado.");
+        const pack = (packFor(a, hash) catch return fail(a, conn, 500, "Banco de packs indisponível.")) orelse return fail(a, conn, 404, "Pack não configurado.");
+        if (pack.pending) return sendJson(a, conn, 200, .{ .items = [_]Game{}, .total = @as(usize, 0), .next = @as(?usize, null), .pending = true });
         const term = parameter(conn, "q");
         const offset = std.fmt.parseInt(usize, parameter(conn, "offset"), 10) catch 0;
         if (term.len > 200 or offset > 100_000) return fail(a, conn, 400, "Busca inválida.");
@@ -492,31 +729,45 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         var out: std.ArrayList(Game) = .empty;
         var total: usize = 0;
         for (all) |game| {
-            if (!supported(game, pack)) continue;
+            if (!supported(game, "")) continue;
             const leaf = std.fs.path.basename(game.name);
             const lower = std.ascii.allocLowerString(a, leaf) catch return c.MHD_NO;
             if (std.mem.indexOf(u8, lower, needle) == null) continue;
             if (total >= offset and out.items.len < 35) {
-                var displayed = game;
-                displayed.name = leaf;
-                out.append(a, displayed) catch return c.MHD_NO;
+                var view = game;
+                view.name = leaf;
+                view.platform = if (pack.platform.len > 0) pack.platform else media.detect(a, game.name, pack.name) catch return c.MHD_NO;
+                view.action = if (view.platform.len == 0) "" else if (direct(game.name, view.platform)) "copy" else "extract";
+                out.append(a, view) catch return c.MHD_NO;
             }
             total += 1;
         }
-        return sendJson(a, conn, 200, .{ .items = out.items, .total = total, .next = if (offset + out.items.len < total) offset + out.items.len else null });
-    }
-    if (eql(u8, verb, "POST") and eql(u8, path, "/api/jobs")) {
-        // A different origin cannot send this header without a successful CORS preflight.
-        const guard = c.MHD_lookup_connection_value(conn, c.MHD_HEADER_KIND, "X-RetroRelay");
-        if (guard == null or !eql(u8, std.mem.span(guard), "1")) return fail(a, conn, 403, "Origem da ação recusada.");
-        const hash = parameter(conn, "pack");
-        const pack = packFor(hash) orelse return fail(a, conn, 404, "Pack não configurado.");
-        const id = std.fmt.parseInt(u32, parameter(conn, "file"), 10) catch return fail(a, conn, 400, "Arquivo inválido.");
-        const all = files(a, hash) catch return fail(a, conn, 502, "qBittorrent indisponível.");
-        for (all) |game| if (game.index == id and supported(game, pack)) {
-            putJob(hash, game) catch return fail(a, conn, 500, "Não consegui registrar a tarefa.");
-            return sendJson(a, conn, 202, .{ .ok = true });
+        const live = jsonParse([]Torrent, a, qbit(a, "info", null) catch "") catch &.{};
+        var save_path: []const u8 = "";
+        for (live) |t| if (eql(u8, t.hash, hash)) {
+            save_path = t.save_path;
+            break;
         };
+        return sendJson(a, conn, 200, .{ .items = out.items, .total = total, .next = if (offset + out.items.len < total) offset + out.items.len else null, .save_path = save_path, .pending = false });
+    }
+    if (post and eql(u8, path, "/api/jobs")) {
+        const hash = parameter(conn, "pack");
+        const pack = (packFor(a, hash) catch return fail(a, conn, 500, "Banco de packs indisponível.")) orelse return fail(a, conn, 404, "Pack não configurado.");
+        if (pack.pending) return fail(a, conn, 409, "Aguarde o qBittorrent preparar o pack.");
+        const id = std.fmt.parseInt(u32, parameter(conn, "file"), 10) catch return fail(a, conn, 400, "Arquivo inválido.");
+        const chosen = parameter(conn, "destination");
+        const destination = destinationFor(if (chosen.len == 0) "batocera" else chosen) orelse return fail(a, conn, 400, "Destino inválido.");
+        const all = files(a, hash) catch return fail(a, conn, 502, "qBittorrent indisponível.");
+        for (all) |game| {
+            if (game.index != id) continue;
+            const sent = parameter(conn, "platform");
+            const detected = if (pack.platform.len > 0) pack.platform else media.detect(a, game.name, pack.name) catch return c.MHD_NO;
+            const selected = if (sent.len > 0) sent else detected;
+            if (media.platform(selected) == null) return fail(a, conn, 400, "Escolha o console para este jogo.");
+            if (!supported(game, selected)) return fail(a, conn, 400, "Formato incompatível com o console.");
+            putJob(hash, game, selected, destination.id) catch return fail(a, conn, 500, "Não consegui registrar a tarefa.");
+            return sendJson(a, conn, 202, .{ .ok = true });
+        }
         return fail(a, conn, 404, "Arquivo não encontrado no pack.");
     }
     return fail(a, conn, 404, "Página não encontrada.");
@@ -542,9 +793,17 @@ pub fn main() !void {
     const downloads = try real(a, try a.dupeSentinel(u8, env("DOWNLOADS_DIR", "./downloads"), 0));
     const roms = try real(a, try a.dupeSentinel(u8, env("BATOCERA_ROMS_DIR", "./roms"), 0));
     const remote = std.mem.trimEnd(u8, env("QBIT_DOWNLOADS_ROOT", "/downloads/torrents"), "/");
-    if (remote.len < 2 or remote[0] != '/' or !safeRelative(remote[1..]) or eql(u8, downloads, "/") or eql(u8, roms, "/"))
+    if (remote.len < 2 or remote[0] != '/' or !safeRelative(remote[1..]) or std.mem.indexOfAny(u8, remote, "&=") != null or eql(u8, downloads, "/") or eql(u8, roms, "/"))
         return error.InvalidConfiguration;
-    cfg = .{ .packs = packs, .url = url, .key = key, .remote = remote, .downloads = downloads, .roms = roms, .db = try a.dupeSentinel(u8, env("RELAY_DB", "retrorelay.db"), 0) };
+    var targets: std.ArrayList(Destination) = .empty;
+    try targets.append(a, .{ .id = "batocera", .label = "Batocera", .root = roms, .display = env("BATOCERA_ROMS_LABEL", roms) });
+    for (try jsonParse([]Destination, a, env("RELAY_DESTINATIONS", "[]"))) |item| {
+        const root = try real(a, try a.dupeSentinel(u8, item.root, 0));
+        if (item.id.len == 0 or !safeRelative(item.id) or std.mem.indexOfScalar(u8, item.id, '/') != null or eql(u8, root, "/")) return error.InvalidConfiguration;
+        for (targets.items) |target| if (eql(u8, target.id, item.id) or eql(u8, target.root, root) or nested(target.root, root) or nested(root, target.root)) return error.InvalidConfiguration;
+        try targets.append(a, .{ .id = item.id, .label = item.label, .root = root, .display = if (item.display.len > 0) item.display else root });
+    }
+    cfg = .{ .packs = packs, .url = url, .key = key, .remote = remote, .downloads = downloads, .destinations = targets.items, .link_hosts = env("TORRENT_LINK_HOSTS", "minerva-archive.org,www.minerva-archive.org"), .db = try a.dupeSentinel(u8, env("RELAY_DB", "retrorelay.db"), 0) };
     const lockpath = try std.fmt.allocPrintSentinel(a, "{s}.lock", .{cfg.db}, 0);
     const lock = c.open(lockpath.ptr, c.O_CREAT | c.O_RDWR | c.O_NOFOLLOW, @as(c.mode_t, 0o600));
     if (lock < 0 or c.flock(lock, c.LOCK_EX | c.LOCK_NB) != 0) return error.AnotherInstance;
@@ -552,9 +811,9 @@ pub fn main() !void {
     {
         const db = try openDb();
         defer _ = c.sqlite3_close(db);
-        if (c.sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS jobs(hash TEXT NOT NULL,idx INTEGER NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL,progress REAL NOT NULL,detail TEXT NOT NULL,UNIQUE(hash,idx))", null, null, null) != c.SQLITE_OK)
-            return error.Database;
+        try migrate(db);
     }
+    if (c.pthread_mutex_init(&add_lock, null) != 0) return error.WorkerStart;
     if (c.curl_global_init(c.CURL_GLOBAL_DEFAULT) != c.CURLE_OK) return error.CurlInit;
     const port = try std.fmt.parseInt(u16, env("PORT", "8686"), 10);
     if (port == 0) return error.InvalidConfiguration;
@@ -563,7 +822,7 @@ pub fn main() !void {
     address.sin_port = c.htons(port);
     const bind_address = try a.dupeSentinel(u8, env("BIND_ADDRESS", "127.0.0.1"), 0);
     if (c.inet_pton(c.AF_INET, bind_address.ptr, &address.sin_addr) != 1) return error.InvalidBindAddress;
-    const daemon = c.MHD_start_daemon(c.MHD_USE_INTERNAL_POLLING_THREAD | c.MHD_USE_THREAD_PER_CONNECTION, port, null, null, &handle, null, c.MHD_OPTION_SOCK_ADDR, &address, c.MHD_OPTION_CONNECTION_TIMEOUT, @as(c_uint, 45), c.MHD_OPTION_CONNECTION_LIMIT, @as(c_uint, 32), c.MHD_OPTION_END) orelse return error.ListenFailed;
+    const daemon = c.MHD_start_daemon(c.MHD_USE_INTERNAL_POLLING_THREAD | c.MHD_USE_THREAD_PER_CONNECTION, port, null, null, &handle, null, c.MHD_OPTION_SOCK_ADDR, &address, c.MHD_OPTION_CONNECTION_TIMEOUT, @as(c_uint, 45), c.MHD_OPTION_CONNECTION_LIMIT, @as(c_uint, 12), c.MHD_OPTION_NOTIFY_COMPLETED, &completed, @as(?*anyopaque, null), c.MHD_OPTION_END) orelse return error.ListenFailed;
     defer c.MHD_stop_daemon(daemon);
     var thread: c.pthread_t = undefined;
     if (c.pthread_create(&thread, null, &worker, null) != 0) return error.WorkerStart;

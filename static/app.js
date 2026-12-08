@@ -1,21 +1,36 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const stateNames = {queued:'Na fila', downloading:'Baixando', preparing:'Preparando', ready:'Pronto', error:'Erro'};
-let offset = 0, nextOffset = null, searchId = 0;
+const selected = new Map();
+let offset = 0, nextOffset = null, searchId = 0, metadataTimer;
 let search = {pack:'', term:''};
+let options, loadedGames = [], savePath = '';
 const bytes = value => new Intl.NumberFormat('pt-BR', {maximumFractionDigits:2})
   .format(value / (value < 1024 ** 3 ? 1024 ** 2 : 1024 ** 3)) + (value < 1024 ** 3 ? ' MiB' : ' GiB');
 const percent = value => new Intl.NumberFormat('pt-BR', {style:'percent', maximumFractionDigits:1}).format(value);
-
+const keyOf = (pack, index) => pack + ':' + index;
+const selectedHere = () => [...selected.values()].filter(x => x.pack === search.pack);
+const actionFor = (game, platform) => {
+  if (!platform) return 'Escolha o console';
+  const zip = /\.zip$/i.test(game.name);
+  const playableZip = options.platforms.find(p => p.id === platform)?.zip;
+  return zip && !playableZip ? 'Extrair' : 'Copiar direto';
+};
+function metadata(name) {
+  const flags = [...name.matchAll(/\(([^()]+)\)/g)].map(x => x[1]);
+  return flags.filter(flag => /^(USA|Europe|Japan|World|Asia|Australia|Brazil|Canada|Korea|China|Taiwan|Hong Kong|France|Germany|Spain|Italy|UK|Rev\b|Disc\b|Demo\b|Beta\b|[A-Z][a-z](,[A-Z][a-z])+)/.test(flag));
+}
 function element(tag, text, css) {
   const el = document.createElement(tag);
   if (text) el.textContent = text;
   if (css) el.className = css;
   return el;
 }
-async function api(path, options) {
-  const response = await fetch(path, options);
-  const data = await response.json();
+async function api(path, opts) {
+  const response = await fetch(path, opts);
+  let data;
+  try { data = await response.json(); }
+  catch { throw new Error('O servidor respondeu com HTTP ' + response.status + '.'); }
   if (!response.ok) throw new Error(data.message || 'Não consegui consultar o servidor.');
   return data;
 }
@@ -25,19 +40,59 @@ function row(title, detail) {
   view.append(text);
   return view;
 }
-async function add(pack, file, button) {
-  button.disabled = true;
-  const params = new URLSearchParams({pack, file});
-  try {
-    await api('/api/jobs?' + params, {method:'POST', headers:{'X-RetroRelay':'1'}});
-    button.textContent = 'Na fila';
-    await refreshJobs();
-  } catch (error) {
-    $('status').textContent = error.message;
-    button.disabled = false;
-  }
+function updateSelection() {
+  const items = selectedHere();
+  $('count').textContent = items.length ? `${items.length} selecionado(s) · ${bytes(items.reduce((sum,x) => sum + x.size,0))}` : 'Selecione os jogos que quer preparar.';
+  $('send').disabled = !items.length || items.some(x => !x.platform);
+  const dest = options?.destinations.find(d => d.id === $('destination').value);
+  const consoles = [...new Set(items.map(x => x.platform).filter(Boolean))];
+  $('paths').textContent = [
+    savePath && 'Downloads no qBittorrent: ' + savePath,
+    dest && 'Jogos prontos: ' + (consoles.length ? consoles.map(p => dest.display + '/' + p).join(' · ') : dest.display),
+  ].filter(Boolean).join('\n');
 }
+
+function renderGames(items, active) {
+  $('games').replaceChildren();
+  for (const game of items) {
+    const k = keyOf(active.pack,game.index);
+    const old = selected.get(k);
+    const card = element('div','','row');
+    const label = element('label','','pick');
+    const box = element('input');
+    box.type = 'checkbox'; box.checked = !!old;
+    const text = element('span');
+    const name = element('strong',game.name);
+    const detail = element('span','','meta');
+    detail.style.display='block';
+    text.append(name,detail);
+    label.append(box,text);
+    const consoleSelect = element('select','','console');
+    consoleSelect.setAttribute('aria-label','Console para '+game.name);
+    consoleSelect.add(new Option('Escolha o console',''));
+    for (const p of options.platforms) consoleSelect.add(new Option(p.name,p.id));
+    consoleSelect.value = old?.platform ?? game.platform;
+    const caption = () => {
+      detail.textContent = [bytes(game.size), game.progress > 0 ? percent(game.progress) : '',
+        ...metadata(game.name), game.priority > 0 ? 'Marcado no qBittorrent' : '', actionFor(game,consoleSelect.value)].filter(Boolean).join(' · ');
+    };
+    const change = () => {
+      if (box.checked) selected.set(k,{pack:active.pack,index:game.index,name:game.name,size:game.size,platform:consoleSelect.value});
+      else selected.delete(k);
+      caption();
+      updateSelection();
+    };
+    caption();
+    box.addEventListener('change',change);
+    consoleSelect.addEventListener('change',change);
+    card.append(label,consoleSelect);
+    $('games').append(card);
+  }
+  updateSelection();
+}
+
 async function list(page = 0) {
+  clearTimeout(metadataTimer);
   const id = ++searchId;
   const active = {...search};
   if (!active.pack) return;
@@ -46,21 +101,28 @@ async function list(page = 0) {
   try {
     const data = await api('/api/files?' + new URLSearchParams({pack:active.pack,q:active.term,offset:page}));
     if (id !== searchId) return;
-    offset = page; nextOffset = data.next;
-    $('games').replaceChildren();
-    for (const game of data.items) {
-      const card = row(game.name, bytes(game.size) + (game.progress > 0 ? ' · ' + percent(game.progress) : ''));
-      const button = element('button', game.progress >= 1 ? 'Preparar' : 'Baixar', 'action');
-      button.addEventListener('click', () => add(active.pack, game.index, button));
-      card.append(button);
-      $('games').append(card);
+    if (data.pending) {
+      $('games').replaceChildren(); savePath = '';
+      $('status').textContent = 'Aguardando a lista do torrent e preparando a seleção. Nenhum jogo foi solicitado.';
+      updateSelection();
+      metadataTimer = setTimeout(async () => {
+        try { await loadPacks(active.pack); } catch {}
+        if (id === searchId) list(page);
+      }, 6000);
+      return;
     }
-    $('status').textContent = data.total ? `Mostrando ${offset + 1}–${offset + data.items.length} de ${data.total}` : 'Nenhum arquivo encontrado.';
+    offset = page; nextOffset = data.next; loadedGames = data.items; savePath = data.save_path;
+    renderGames(loadedGames,active);
+    $('status').textContent = data.total ? `Mostrando ${offset + 1}–${offset + loadedGames.length} de ${data.total}` : 'Nenhum arquivo encontrado.';
     $('prev').disabled = offset === 0;
     $('next').disabled = nextOffset === null;
   } catch (error) {
     if (id === searchId) $('status').textContent = error.message;
   }
+}
+async function enqueue(item,destination) {
+  await api('/api/jobs?' + new URLSearchParams({pack:item.pack,file:item.index,platform:item.platform || '',destination}),
+    {method:'POST',headers:{'X-RetroRelay':'1'}});
 }
 async function refreshJobs() {
   try {
@@ -70,13 +132,16 @@ async function refreshJobs() {
     $('queue-status').textContent = jobs.length ? '' : 'Nada na fila.';
     for (const job of jobs) {
       const caption = stateNames[job.state] + (job.state === 'downloading' ? ' · ' + percent(job.progress) : '');
-      const view = row(job.name.split('/').pop(), job.detail || '');
-      const badge = element('strong', caption);
-      badge.dataset.state = job.state;
-      view.append(badge);
+      const view = row(job.name.split('/').pop(), [options?.destinations.find(x => x.id === job.destination)?.label,job.detail].filter(Boolean).join(' · '));
+      const badge = element('strong',caption);
+      badge.dataset.state = job.state; view.append(badge);
       if (job.state === 'error') {
-        const retry = element('button', 'Tentar de novo');
-        retry.addEventListener('click', () => add(job.hash, job.idx, retry));
+        const retry = element('button','Tentar de novo');
+        retry.addEventListener('click',async () => {
+          retry.disabled = true;
+          try { await enqueue({pack:job.hash,index:job.idx,platform:job.platform},job.destination); await refreshJobs(); }
+          catch (error) { $('queue-status').textContent=error.message;retry.disabled=false; }
+        });
         view.append(retry);
       }
       $('jobs').append(view);
@@ -85,27 +150,73 @@ async function refreshJobs() {
     $('queue-status').textContent = error.message;
   }
 }
-$('search-form').addEventListener('submit', event => {
+async function loadPacks(prefer) {
+  const packs = await api('/api/packs');
+  $('pack').replaceChildren();
+  for (const pack of packs) $('pack').add(new Option(pack.name,pack.hash));
+  if (packs.some(p => p.hash === prefer)) $('pack').value = prefer;
+}
+async function addTorrent(body, type) {
+  $('add-status').textContent = 'Enviando ao qBittorrent…';
+  try {
+    const pack = await api('/api/packs',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':type},body});
+    await loadPacks(pack.hash);
+    $('query').value=''; $('torrent-link').value=''; $('torrent-file').value='';
+    search = {pack:pack.hash,term:''};
+    $('add-status').textContent = 'Pack adicionado à lista.';
+    await list();
+  } catch (error) { $('add-status').textContent=error.message; }
+}
+$('add-form').addEventListener('submit',event => {
   event.preventDefault();
-  search = {pack:$('pack').value, term:$('query').value.trim()};
+  const link=$('torrent-link').value.trim();
+  if (link) addTorrent(link,'text/plain; charset=utf-8');
+});
+$('torrent-file').addEventListener('change',() => {
+  const file=$('torrent-file').files[0];
+  if (file) addTorrent(file,'application/x-bittorrent');
+});
+$('search-form').addEventListener('submit',event => {
+  event.preventDefault();
+  search={pack:$('pack').value,term:$('query').value.trim()};
   list();
 });
-$('prev').addEventListener('click', () => list(Math.max(0, offset - 35)));
-$('next').addEventListener('click', () => {if (nextOffset !== null) list(nextOffset)});
+$('pack').addEventListener('change',() => {
+  search={pack:$('pack').value,term:$('query').value.trim()};
+  list();
+});
+$('destination').addEventListener('change',updateSelection);
+$('prev').addEventListener('click',() => list(Math.max(0,offset-35)));
+$('next').addEventListener('click',() => {if(nextOffset!==null) list(nextOffset)});
+$('send').addEventListener('click',async () => {
+  $('send').disabled = true;
+  const destination=$('destination').value;
+  let added=0;
+  try {
+    for (const item of selectedHere()) {
+      await enqueue(item,destination);
+      selected.delete(keyOf(item.pack,item.index)); added++;
+    }
+    $('status').textContent=`${added} jogo(s) enviado(s) à fila.`;
+  } catch(error) {
+    $('status').textContent=`${added} jogo(s) na fila. ${error.message}`;
+  }
+  renderGames(loadedGames,search);
+  await refreshJobs();
+});
 (async () => {
   try {
-    const packs = await api('/api/packs');
-    for (const pack of packs) $('pack').add(new Option(pack.name, pack.hash));
-    if (packs.length) {
-      search.pack = $('pack').value;
-      await list();
-    } else {
-      $('status').textContent = 'Nenhum pack configurado.';
-      $('prev').disabled = $('next').disabled = true;
+    options=await api('/api/options');
+    for(const dest of options.destinations) $('destination').add(new Option(dest.label,dest.id));
+    await loadPacks('');
+    search.pack=$('pack').value;
+    if (search.pack) await list();
+    else {
+      $('status').textContent='Cole um link ou adicione um arquivo torrent para começar.';
+      $('prev').disabled=$('next').disabled=true;
     }
-  } catch (error) {
-    $('status').textContent = error.message;
-  }
+    updateSelection();
+    await refreshJobs();
+  } catch(error) { $('status').textContent=error.message; }
 })();
-refreshJobs();
-setInterval(refreshJobs, 5000);
+setInterval(refreshJobs,5000);
