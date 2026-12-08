@@ -13,7 +13,7 @@
 </section>
 <section class="library" aria-labelledby="library-title">
 <h2 id="library-title">Jogos no pack</h2>
-<form id="search-form"><label>Pack<select id="pack" required></select></label>
+<form id="search-form"><label>Pack<span class="pack-row"><select id="pack" required></select><button id="rename-pack" type="button">Renomear</button></span></label>
 <label>Jogo<input id="query" type="search" placeholder="Ex.: God of War" maxlength="200"></label><button type="submit">Buscar</button></form>
 <div class="destination"><label>Onde vou jogar<select id="destination"></select></label><p id="paths" class="meta"></p></div>
 <div class="filters" aria-label="Filtro dos jogos">
@@ -28,4 +28,13 @@
 </section>
 <section id="queue" aria-labelledby="queue-title"><h2 id="queue-title">Fila de importação</h2><p id="queue-status" role="status"></p><div id="jobs"></div></section>
 </main>
+<dialog id="rename-dialog" aria-labelledby="rename-title">
+<form id="rename-form">
+<h2 id="rename-title">Renomear pack</h2>
+<label>Nome do pack<input id="rename-name" type="text" maxlength="80"></label>
+<p class="meta">O nome é salvo neste servidor. Deixe em branco para voltar ao nome automático da pasta do console.</p>
+<p id="rename-status" role="status"></p>
+<div class="dialog-actions"><button id="rename-cancel" type="button">Cancelar</button><button type="submit">Salvar</button></div>
+</form>
+</dialog>
 </body></html>

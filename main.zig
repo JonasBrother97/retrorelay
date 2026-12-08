@@ -3,7 +3,7 @@ const c = @import("bindings.zig");
 const media = @import("torrent.zig");
 const A = std.mem.Allocator;
 const eql = std.mem.eql;
-const Pack = struct { hash: []const u8, platform: []const u8, name: []const u8, pending: bool = false };
+const Pack = struct { hash: []const u8, platform: []const u8, name: []const u8 = "", pending: bool = false };
 const Destination = struct { id: []const u8, label: []const u8, root: []const u8, display: []const u8 = "" };
 const Torrent = struct { hash: []const u8, save_path: []const u8, state: []const u8, name: []const u8 = "", tags: []const u8 = "" };
 const Game = struct { index: u32, name: []const u8, progress: f64, priority: u8, size: u64, platform: []const u8 = "", action: []const u8 = "" };
@@ -20,9 +20,13 @@ const Config = struct {
     destinations: []Destination,
     link_hosts: []const u8,
     db: [:0]const u8,
+    names: [:0]const u8,
 };
 var cfg: Config = undefined;
 var add_lock: c.pthread_mutex_t = undefined;
+var names_lock: c.pthread_mutex_t = undefined;
+var pack_names: std.StringHashMap([]const u8) = undefined;
+var derived_names: std.StringHashMap([]const u8) = undefined;
 
 fn env(name: [*:0]const u8, default: []const u8) []const u8 {
     const p = c.getenv(name);
@@ -137,6 +141,126 @@ fn destinationFor(id: []const u8) ?Destination {
     return null;
 }
 
+fn cleanName(name: []const u8) ?[]const u8 {
+    const trimmed = std.mem.trim(u8, name, " \t\r\n");
+    if (trimmed.len == 0 or trimmed.len > 80) return null;
+    for (trimmed) |ch| if (ch < 32 or ch == 127) return null;
+    return trimmed;
+}
+
+fn packLabel(hash: []const u8, fallback: []const u8) []const u8 {
+    if (c.pthread_mutex_lock(&names_lock) != 0) return fallback;
+    defer _ = c.pthread_mutex_unlock(&names_lock);
+    if (pack_names.get(hash)) |name| return name;
+    return derived_names.get(hash) orelse fallback;
+}
+
+fn rememberName(hash: []const u8, name: []const u8) void {
+    if (name.len == 0) return;
+    if (c.pthread_mutex_lock(&names_lock) != 0) return;
+    defer _ = c.pthread_mutex_unlock(&names_lock);
+    if (derived_names.contains(hash)) return;
+    const a = std.heap.page_allocator;
+    const key = a.dupe(u8, hash) catch return;
+    const value = a.dupe(u8, name) catch return;
+    derived_names.put(key, value) catch {};
+}
+
+// Derive a display label for every pack from the torrent file tree. Names are
+// never hardcoded: the console folder is the source of truth.
+fn refreshNames() bool {
+    var outer = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer outer.deinit();
+    const packs = packsAt(outer.allocator()) catch return false;
+    var complete = true;
+    for (packs) |pack| {
+        if (packLabel(pack.hash, "").len > 0) continue;
+        var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        defer arena.deinit();
+        const entries = files(arena.allocator(), pack.hash) catch {
+            complete = false;
+            continue;
+        };
+        const identified = identifyPack(arena.allocator(), pack, entries) catch {
+            complete = false;
+            continue;
+        };
+        if (identified.name.len == 0) {
+            complete = false;
+            continue;
+        }
+        rememberName(pack.hash, identified.name);
+    }
+    return complete;
+}
+
+fn loadNames() void {
+    const a = std.heap.page_allocator;
+    const fd = c.open(cfg.names.ptr, c.O_RDONLY | c.O_NOFOLLOW);
+    if (fd < 0) return;
+    defer _ = c.close(fd);
+    var data: std.ArrayList(u8) = .empty;
+    var chunk: [8192]u8 = undefined;
+    while (true) {
+        const n = c.read(fd, &chunk, chunk.len);
+        if (n < 0) return;
+        if (n == 0) break;
+        if (data.items.len + @as(usize, @intCast(n)) > 1 << 20) return;
+        data.appendSlice(a, chunk[0..@intCast(n)]) catch return;
+    }
+    const parsed = jsonParse(std.json.Value, a, data.items) catch return;
+    if (parsed != .object) return;
+    var entries = parsed.object.iterator();
+    while (entries.next()) |entry| {
+        if (!media.validHash(entry.key_ptr.*)) continue;
+        const value = entry.value_ptr.*;
+        if (value != .string) continue;
+        const name = cleanName(value.string) orelse continue;
+        const key = a.dupe(u8, entry.key_ptr.*) catch continue;
+        const stored = a.dupe(u8, name) catch continue;
+        pack_names.put(key, stored) catch {};
+    }
+}
+
+fn writeNames(a: A) !void {
+    var out: std.ArrayList(u8) = .empty;
+    try out.append(a, '{');
+    var first = true;
+    var entries = pack_names.iterator();
+    while (entries.next()) |entry| {
+        if (!first) try out.append(a, ',');
+        first = false;
+        try out.appendSlice(a, try std.json.Stringify.valueAlloc(a, entry.key_ptr.*, .{}));
+        try out.append(a, ':');
+        try out.appendSlice(a, try std.json.Stringify.valueAlloc(a, entry.value_ptr.*, .{}));
+    }
+    try out.append(a, '}');
+    const tmp = try std.fmt.allocPrintSentinel(a, "{s}.tmp", .{cfg.names}, 0);
+    const fd = c.open(tmp.ptr, c.O_WRONLY | c.O_CREAT | c.O_TRUNC | c.O_NOFOLLOW, @as(c.mode_t, 0o600));
+    if (fd < 0) return error.Database;
+    try writeAll(fd, out.items);
+    if (c.fsync(fd) != 0) {
+        _ = c.close(fd);
+        return error.Database;
+    }
+    _ = c.close(fd);
+    if (c.rename(tmp.ptr, cfg.names.ptr) != 0) return error.Database;
+}
+
+fn setPackName(hash: []const u8, name: []const u8) !void {
+    if (c.pthread_mutex_lock(&names_lock) != 0) return error.Database;
+    defer _ = c.pthread_mutex_unlock(&names_lock);
+    const a = std.heap.page_allocator;
+    if (name.len == 0) {
+        _ = pack_names.remove(hash);
+    } else {
+        const key = try a.dupe(u8, hash);
+        const value = try a.dupe(u8, name);
+        try pack_names.put(key, value);
+    }
+    try writeNames(a);
+}
+
 fn migrate(db: *c.sqlite3) !void {
     const old = "CREATE TABLE IF NOT EXISTS jobs(hash TEXT NOT NULL,idx INTEGER NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL,progress REAL NOT NULL,detail TEXT NOT NULL,UNIQUE(hash,idx))";
     const new = "CREATE TABLE jobs_v2(hash TEXT NOT NULL,idx INTEGER NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL,progress REAL NOT NULL,detail TEXT NOT NULL,platform TEXT NOT NULL,destination TEXT NOT NULL,UNIQUE(hash,idx,destination))";
@@ -221,11 +345,6 @@ fn stopped(t: Torrent) bool {
     return std.mem.startsWith(u8, t.state, "stopped") or std.mem.startsWith(u8, t.state, "paused");
 }
 
-fn configured(hash: []const u8) bool {
-    for (cfg.packs) |pack| if (eql(u8, pack.hash, hash)) return true;
-    return false;
-}
-
 fn commonFolder(entries: []const Game) ?[]const u8 {
     if (entries.len == 0) return null;
     var folder = std.fs.path.dirname(entries[0].name) orelse return null;
@@ -250,7 +369,7 @@ fn identifyPack(a: A, pack: Pack, entries: []const Game) !Pack {
     var identified = pack;
     if (identified.platform.len == 0) identified.platform = try media.detect(a, entries[0].name, "");
     const name = std.fs.path.basename(folder);
-    if (name.len > 0 and !configured(pack.hash)) identified.name = name;
+    if (name.len > 0) identified.name = name;
     return identified;
 }
 
@@ -261,16 +380,19 @@ fn needsVitaInstall(platform: []const u8, name: []const u8) bool {
 fn refine(a: A, pack: Pack) !Pack {
     const entries = files(a, pack.hash) catch return pack;
     const identified = identifyPack(a, pack, entries) catch return pack;
+    rememberName(pack.hash, identified.name);
     if (!eql(u8, identified.name, pack.name) or !eql(u8, identified.platform, pack.platform)) try savePack(identified);
     return identified;
 }
 
-fn repairPacks(a: A) void {
-    const packs = packsAt(a) catch return;
-    for (packs) |pack| {
-        if (configured(pack.hash)) continue;
-        _ = refine(a, pack) catch {};
+fn namesWorker(_: ?*anyopaque) callconv(.c) ?*anyopaque {
+    var tries: usize = 0;
+    while (tries < 40) {
+        if (refreshNames()) break;
+        tries += 1;
+        _ = c.sleep(15);
     }
+    return null;
 }
 
 fn stagePack(a: A, pack: Pack, t: Torrent) !void {
@@ -749,7 +871,7 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
     }
     const upload: *Upload = @ptrCast(@alignCast(context.*.?));
     if (upload_size.* != 0) {
-        const limit: usize = if (eql(u8, path, "/api/packs")) 32 * 1024 * 1024 else if (eql(u8, path, "/api/jobs")) 128 * 1024 else 0;
+        const limit: usize = if (eql(u8, path, "/api/packs")) 32 * 1024 * 1024 else if (eql(u8, path, "/api/jobs") or eql(u8, path, "/api/packs/rename")) 128 * 1024 else 0;
         if (!post or !sameOrigin(conn) or upload_size.* > limit or upload.bytes.items.len > limit - upload_size.*) {
             upload.rejected = true;
         } else if (!upload.rejected) {
@@ -769,13 +891,28 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         if (eql(u8, path, "/style.css")) return respond(conn, 200, "text/css; charset=utf-8", @embedFile("static/style.css"));
         if (eql(u8, path, "/app.js")) return respond(conn, 200, "text/javascript; charset=utf-8", @embedFile("static/app.js"));
         if (eql(u8, path, "/health")) return sendJson(a, conn, 200, .{ .ok = true });
-        if (eql(u8, path, "/api/packs")) return sendJson(a, conn, 200, packsAt(a) catch return fail(a, conn, 500, "Banco de packs indisponível."));
+        if (eql(u8, path, "/api/packs")) {
+            const packs = packsAt(a) catch return fail(a, conn, 500, "Banco de packs indisponível.");
+            for (packs) |*pack| pack.name = packLabel(pack.hash, pack.name);
+            return sendJson(a, conn, 200, packs);
+        }
         if (eql(u8, path, "/api/options")) {
             return sendJson(a, conn, 200, .{ .platforms = media.platforms, .destinations = cfg.destinations });
         }
         if (eql(u8, path, "/api/jobs")) {
             return sendJson(a, conn, 200, jobs(a, false) catch return fail(a, conn, 500, "Banco de tarefas indisponível."));
         }
+    }
+    if (post and eql(u8, path, "/api/packs/rename")) {
+        const Rename = struct { hash: []const u8 = "", name: []const u8 = "" };
+        const body = jsonParse(Rename, a, upload.bytes.items) catch return fail(a, conn, 400, "Pedido de renomeação inválido.");
+        if (!media.validHash(body.hash)) return fail(a, conn, 400, "Pack inválido.");
+        const pack = (packFor(a, body.hash) catch return fail(a, conn, 500, "Banco de packs indisponível.")) orelse return fail(a, conn, 404, "Pack não configurado.");
+        const trimmed = std.mem.trim(u8, body.name, " \t\r\n");
+        if (trimmed.len > 80) return fail(a, conn, 400, "Use até 80 caracteres.");
+        if (trimmed.len > 0 and cleanName(trimmed) == null) return fail(a, conn, 400, "Nome inválido.");
+        setPackName(body.hash, trimmed) catch return fail(a, conn, 500, "Não consegui salvar o nome.");
+        return sendJson(a, conn, 200, .{ .ok = true, .name = packLabel(body.hash, pack.name) });
     }
     if (post and eql(u8, path, "/api/packs")) {
         const kind = c.MHD_lookup_connection_value(conn, c.MHD_HEADER_KIND, "Content-Type");
@@ -797,6 +934,7 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         if (term.len > 200 or offset > 100_000) return fail(a, conn, 400, "Busca inválida.");
         const all = files(a, hash) catch return fail(a, conn, 502, "Não consegui listar o pack no qBittorrent.");
         const identified = identifyPack(a, pack, all) catch return c.MHD_NO;
+        rememberName(hash, identified.name);
         if (!eql(u8, identified.name, pack.name) or !eql(u8, identified.platform, pack.platform)) savePack(identified) catch {};
         const needle = std.ascii.allocLowerString(a, term) catch return c.MHD_NO;
         const only_downloaded = eql(u8, parameter(conn, "status"), "downloaded");
@@ -826,7 +964,7 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
             save_path = t.save_path;
             break;
         };
-        return sendJson(a, conn, 200, .{ .items = out.items, .total = total, .next = if (offset + out.items.len < total) offset + out.items.len else null, .save_path = save_path, .pack_name = identified.name, .downloaded_count = downloaded_count, .downloaded = if (sync) downloaded.items else null, .pending = false });
+        return sendJson(a, conn, 200, .{ .items = out.items, .total = total, .next = if (offset + out.items.len < total) offset + out.items.len else null, .save_path = save_path, .pack_name = packLabel(hash, identified.name), .downloaded_count = downloaded_count, .downloaded = if (sync) downloaded.items else null, .pending = false });
     }
     if (post and eql(u8, path, "/api/jobs")) {
         const batch: Batch = if (upload.bytes.items.len > 0)
@@ -884,7 +1022,8 @@ pub fn main() !void {
         for (targets.items) |target| if (eql(u8, target.id, item.id) or eql(u8, target.root, root) or nested(target.root, root) or nested(root, target.root)) return error.InvalidConfiguration;
         try targets.append(a, .{ .id = item.id, .label = item.label, .root = root, .display = if (item.display.len > 0) item.display else root });
     }
-    cfg = .{ .packs = packs, .url = url, .key = key, .remote = remote, .downloads = downloads, .destinations = targets.items, .link_hosts = env("TORRENT_LINK_HOSTS", "minerva-archive.org,www.minerva-archive.org"), .db = try a.dupeSentinel(u8, env("RELAY_DB", "retrorelay.db"), 0) };
+    cfg = .{ .packs = packs, .url = url, .key = key, .remote = remote, .downloads = downloads, .destinations = targets.items, .link_hosts = env("TORRENT_LINK_HOSTS", "minerva-archive.org,www.minerva-archive.org"), .db = try a.dupeSentinel(u8, env("RELAY_DB", "retrorelay.db"), 0), .names = undefined };
+    cfg.names = try std.fmt.allocPrintSentinel(a, "{s}/pack-names.json", .{std.fs.path.dirname(cfg.db) orelse "."}, 0);
     const lockpath = try std.fmt.allocPrintSentinel(a, "{s}.lock", .{cfg.db}, 0);
     const lock = c.open(lockpath.ptr, c.O_CREAT | c.O_RDWR | c.O_NOFOLLOW, @as(c.mode_t, 0o600));
     if (lock < 0 or c.flock(lock, c.LOCK_EX | c.LOCK_NB) != 0) return error.AnotherInstance;
@@ -895,6 +1034,10 @@ pub fn main() !void {
         try migrate(db);
     }
     if (c.pthread_mutex_init(&add_lock, null) != 0) return error.WorkerStart;
+    if (c.pthread_mutex_init(&names_lock, null) != 0) return error.WorkerStart;
+    pack_names = .init(std.heap.page_allocator);
+    derived_names = .init(std.heap.page_allocator);
+    loadNames();
     if (c.curl_global_init(c.CURL_GLOBAL_DEFAULT) != c.CURLE_OK) return error.CurlInit;
     const port = try std.fmt.parseInt(u16, env("PORT", "8686"), 10);
     if (port == 0) return error.InvalidConfiguration;
@@ -905,7 +1048,8 @@ pub fn main() !void {
     if (c.inet_pton(c.AF_INET, bind_address.ptr, &address.sin_addr) != 1) return error.InvalidBindAddress;
     const daemon = c.MHD_start_daemon(c.MHD_USE_INTERNAL_POLLING_THREAD | c.MHD_USE_THREAD_PER_CONNECTION, port, null, null, &handle, null, c.MHD_OPTION_SOCK_ADDR, &address, c.MHD_OPTION_CONNECTION_TIMEOUT, @as(c_uint, 45), c.MHD_OPTION_CONNECTION_LIMIT, @as(c_uint, 12), c.MHD_OPTION_NOTIFY_COMPLETED, &completed, @as(?*anyopaque, null), c.MHD_OPTION_END) orelse return error.ListenFailed;
     defer c.MHD_stop_daemon(daemon);
-    repairPacks(a);
+    var names_thread: c.pthread_t = undefined;
+    if (c.pthread_create(&names_thread, null, &namesWorker, null) != 0) return error.WorkerStart;
     var thread: c.pthread_t = undefined;
     if (c.pthread_create(&thread, null, &worker, null) != 0) return error.WorkerStart;
     _ = c.pthread_join(thread, null);

@@ -46,3 +46,13 @@ form button,.action{background:var(--accent);color:#201913;border-color:transpar
 
 .filters{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
 .filters [aria-pressed=true]{border-color:var(--accent);color:var(--accent)}
+
+.pack-row{display:flex;gap:8px}
+.pack-row select{flex:1;min-width:0}
+#rename-pack{white-space:nowrap}
+dialog{width:calc(100% - 32px);max-width:440px;padding:20px;border:1px solid var(--line);border-radius:12px;background:#191d25;color:inherit}
+dialog::backdrop{background:#000a}
+dialog h2{margin:0}
+#rename-form{display:grid;grid-template-columns:1fr;gap:14px}
+.dialog-actions{display:flex;justify-content:flex-end;gap:8px}
+#rename-status{color:#ffb8a8;margin:0;min-height:1em}

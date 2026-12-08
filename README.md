@@ -52,7 +52,7 @@ Set these values in your environment or in an untracked `.env` for Docker:
 | --- | --- |
 | `QBIT_URL` | qBittorrent Web API base URL, reachable from RetroRelay |
 | `QBIT_API_KEY` | qBittorrent Web API bearer key, kept outside Git |
-| `RELAY_PACKS` | Optional existing packs, as a JSON array with `hash`, `platform` and display `name` |
+| `RELAY_PACKS` | Optional existing packs, as a JSON array with `hash` and `platform`. Names come from the torrent folders and can be changed in the interface |
 | `RELAY_DESTINATIONS` | Optional JSON array of extra destinations with unique `id`, `label`, mounted `root` and optional display path `display` |
 | `BATOCERA_ROMS_LABEL` | Optional host path shown in the interface for the default Batocera destination |
 | `TORRENT_LINK_HOSTS` | Comma-separated HTTPS domains for direct links, defaults to the MiNERVA Archive domains |
@@ -65,12 +65,12 @@ Set these values in your environment or in an untracked `.env` for Docker:
 Example pack configuration:
 
 ```dotenv
-RELAY_PACKS=[{"hash":"0123456789abcdef0123456789abcdef01234567","platform":"ps2","name":"Redump • PlayStation 2"}]
+RELAY_PACKS=[{"hash":"0123456789abcdef0123456789abcdef01234567","platform":"ps2"}]
 ```
 
-RetroRelay supports PS1, PS2, PSP, NES, SNES, Game Boy Advance, Mega Drive, GameCube and Switch, plus staging ZIP packages for PlayStation Vita. Console detection checks the pack and file paths, with a manual override. Region, revision, disc number and language tags come from filenames. Supported cartridge ZIPs pass through unchanged. Disc archives are extracted and PS1 CUE tracks within the ZIP are validated. Separate disc archives remain separate game folders. Vita ZIPs use a generic destination for manual installation in Vita3K; a ZIP from a PSN archive is not assumed to be a playable Batocera game. Switch game files are copied or extracted, while emulator-specific update and DLC installation remains in the emulator.
+RetroRelay supports PS1, PS2, PSP, NES, SNES, Game Boy, Game Boy Color, Game Boy Advance, Mega Drive, GameCube and Switch, plus staging ZIP packages for PlayStation Vita. Console detection checks the pack and file paths, with a manual override. Region, revision, disc number and language tags come from filenames. Supported cartridge ZIPs pass through unchanged. Disc archives are extracted and PS1 CUE tracks within the ZIP are validated. Separate disc archives remain separate game folders. Vita ZIPs use a generic destination for manual installation in Vita3K; a ZIP from a PSN archive is not assumed to be a playable Batocera game. Switch game files are copied or extracted, while emulator-specific update and DLC installation remains in the emulator.
 
-Torrent ingestion supports BitTorrent v1 (including v1-compatible hybrids). Use qBittorrent to configure trackers, seed settings or custom pack layouts. A magnet needs a peer to obtain metadata. The generic destination uses the same platform subdirectories as Batocera for an operator-managed folder.
+Pack names are derived from the deepest folder shared by the torrent files, so MiNERVA packs show the console instead of the site name. The interface can rename a pack; the override is stored in `pack-names.json` next to the SQLite file (an empty name returns to the automatic label). Torrent ingestion supports BitTorrent v1 (including v1-compatible hybrids). Use qBittorrent to configure trackers, seed settings or custom pack layouts. A magnet needs a peer to obtain metadata. The generic destination uses the same platform subdirectories as Batocera for an operator-managed folder.
 
 Run `make && python3 tests/smoke.py` for a local test with a qBittorrent fixture. The container image is published manually. Automated deployments and image scans such as Trivy can follow once the release process is stable.
 

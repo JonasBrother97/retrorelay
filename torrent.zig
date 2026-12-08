@@ -7,6 +7,8 @@ pub const platforms = [_]Platform{
     .{ .id = "psp", .name = "PlayStation Portable", .aliases = &.{ "playstation portable", "psp" }, .formats = &.{ ".iso", ".cso", ".pbp" } },
     .{ .id = "psx", .name = "PlayStation", .aliases = &.{ "playstation", "psx", "ps1" }, .formats = &.{ ".chd", ".iso", ".pbp" } },
     .{ .id = "gba", .name = "Game Boy Advance", .aliases = &.{ "game boy advance", "gba" }, .formats = &.{".gba"}, .zip = true },
+    .{ .id = "gbc", .name = "Game Boy Color", .aliases = &.{ "game boy color", "gbc" }, .formats = &.{ ".gbc", ".gb" }, .zip = true },
+    .{ .id = "gb", .name = "Game Boy", .aliases = &.{ "game boy", "gb" }, .formats = &.{ ".gb", ".gbc" }, .zip = true },
     .{ .id = "snes", .name = "Super Nintendo", .aliases = &.{ "super nintendo", "super famicom", "snes" }, .formats = &.{ ".sfc", ".smc" }, .zip = true },
     .{ .id = "nes", .name = "Nintendo Entertainment System", .aliases = &.{ "nintendo entertainment system", "nes" }, .formats = &.{".nes"}, .zip = true },
     .{ .id = "megadrive", .name = "Mega Drive / Genesis", .aliases = &.{ "mega drive", "megadrive", "genesis" }, .formats = &.{ ".md", ".bin", ".gen", ".smd" }, .zip = true },
@@ -165,6 +167,9 @@ test "Console detection prefers the most specific folder" {
     try std.testing.expectEqualStrings("psp", try detect(a, "Sony - PlayStation Portable/Example.zip", "Minerva_Myrient"));
     try std.testing.expectEqualStrings("psp", try detect(a, "Minerva_Myrient/Redump/Sony - PlayStation Portable/Example.zip", ""));
     try std.testing.expectEqualStrings("psp", try detect(a, "PSP/Example.iso", ""));
+    try std.testing.expectEqualStrings("gbc", try detect(a, "No-Intro/Nintendo - Game Boy Color/Example.zip", ""));
+    try std.testing.expectEqualStrings("gb", try detect(a, "No-Intro/Nintendo - Game Boy/Example.zip", ""));
+    try std.testing.expectEqualStrings("gba", try detect(a, "Nintendo - Game Boy Advance/Example.zip", ""));
     try std.testing.expectEqualStrings("", try detect(a, "Sony - PlayStation 3/Example.zip", "Minerva_Myrient"));
     try std.testing.expectEqualStrings("psx", try detect(a, "Redump/Sony - PlayStation/Example.zip", ""));
     try std.testing.expectEqualStrings("ps2", try detect(a, "Redump/Sony - PlayStation 2/Example.zip", ""));

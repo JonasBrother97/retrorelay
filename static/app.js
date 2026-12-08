@@ -4,7 +4,7 @@ const stateNames = {queued:'Na fila', downloading:'Baixando', preparing:'Prepara
 const selected = new Map();
 const ignored = new Set();
 const synced = new Set();
-let offset = 0, nextOffset = null, searchId = 0, metadataTimer;
+let offset = 0, nextOffset = null, searchId = 0, metadataTimer, nameTimer;
 let search = {pack:'', term:'', status:''};
 let options, loadedGames = [], savePath = '';
 const bytes = value => new Intl.NumberFormat('pt-BR', {maximumFractionDigits:2})
@@ -180,9 +180,16 @@ async function refreshJobs() {
 }
 async function loadPacks(prefer) {
   const packs = await api('/api/packs');
+  const active = prefer || $('pack').value;
   $('pack').replaceChildren();
-  for (const pack of packs) $('pack').add(new Option(pack.name,pack.hash));
-  if (packs.some(p => p.hash === prefer)) $('pack').value = prefer;
+  let waiting = false;
+  for (const pack of packs) {
+    if (!pack.name) waiting = true;
+    $('pack').add(new Option(pack.name || 'Preparando nome…',pack.hash));
+  }
+  if (packs.some(p => p.hash === active)) $('pack').value = active;
+  clearTimeout(nameTimer);
+  if (waiting) nameTimer = setTimeout(() => loadPacks($('pack').value).catch(() => {}), 5000);
 }
 async function addTorrent(body, type) {
   $('add-status').textContent = 'Enviando ao qBittorrent…';
@@ -212,6 +219,25 @@ $('search-form').addEventListener('submit',event => {
 $('pack').addEventListener('change',() => {
   search={...search,pack:$('pack').value,term:$('query').value.trim()};
   list();
+});
+$('rename-pack').addEventListener('click',() => {
+  const hash=$('pack').value;
+  if (!hash) return;
+  $('rename-name').value=$('pack').options[$('pack').selectedIndex]?.text || '';
+  $('rename-status').textContent='';
+  $('rename-dialog').showModal();
+  $('rename-name').select();
+});
+$('rename-cancel').addEventListener('click',() => $('rename-dialog').close());
+$('rename-form').addEventListener('submit',async event => {
+  event.preventDefault();
+  const hash=$('pack').value, name=$('rename-name').value.trim();
+  if (!hash) return;
+  try {
+    await api('/api/packs/rename',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':'application/json'},body:JSON.stringify({hash,name})});
+    $('rename-dialog').close();
+    await loadPacks(hash);
+  } catch (error) { $('rename-status').textContent=error.message; }
 });
 $('destination').addEventListener('change',updateSelection);
 $('all-games').addEventListener('click',() => {search.status='';list()});

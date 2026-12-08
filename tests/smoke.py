@@ -133,7 +133,7 @@ def main():
         port = available_port()
         env = dict(os.environ, QBIT_URL=f"http://127.0.0.1:{client.server_port}", QBIT_API_KEY="fixture",
             RELAY_DB=str(db), PORT=str(port), DOWNLOADS_DIR=str(root / "downloads"), BATOCERA_ROMS_DIR=str(root / "roms"),
-            RELAY_PACKS=json.dumps([dict(hash=ps1, platform="psx", name="PS1"), dict(hash=ps2, platform="ps2", name="PS2")]),
+            RELAY_PACKS=json.dumps([dict(hash=ps1, platform="psx"), dict(hash=ps2, platform="ps2")]),
             RELAY_DESTINATIONS=json.dumps([dict(id="folder", label="Generic", root=str(root / "generic"))]))
         proc = subprocess.Popen(["./retrorelay"], env=env)
 
@@ -164,6 +164,25 @@ def main():
             assert psp_results["pack_name"] == "Sony - PlayStation Portable"
             assert psp_results["items"][0]["platform"] == "psp"
             assert psp_results["items"][0]["action"] == "extract"
+            rename = lambda name: req("/api/packs/rename", json.dumps(dict(hash=psp, name=name)).encode(), "application/json")
+            assert rename("Meu PSP")["name"] == "Meu PSP"
+            assert next(p for p in req("/api/packs") if p["hash"] == psp)["name"] == "Meu PSP"
+            assert req("/api/files?" + urlencode(dict(pack=psp)))["pack_name"] == "Meu PSP"
+            assert json.loads((root / "pack-names.json").read_text())[psp] == "Meu PSP"
+            assert rename("")["name"] == "Sony - PlayStation Portable"
+            assert psp not in json.loads((root / "pack-names.json").read_text())
+            try:
+                rename("x" * 81)
+            except HTTPError as exc:
+                assert exc.code == 400
+            else:
+                raise AssertionError("accepted an oversized pack name")
+            try:
+                req("/api/packs/rename", json.dumps(dict(hash="9" * 40, name="x")).encode(), "application/json")
+            except HTTPError as exc:
+                assert exc.code == 404
+            else:
+                raise AssertionError("renamed an unknown pack")
             try:
                 req("/api/packs", b"https://127.0.0.1/example.torrent")
             except HTTPError as exc:
