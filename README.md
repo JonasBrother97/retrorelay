@@ -18,6 +18,8 @@ A self-hosted **qBittorrent → Batocera** companion written in **Zig**.
 4. RetroRelay waits for each selected file to reach 100%, even when the torrent itself was already reported as complete.
 5. It copies playable files or extracts disc ZIPs, then publishes the completed game folder. Refresh the game list from Batocera after the job is ready.
 
+Directly playable files (cartridge ZIPs, ISO, CHD, RVZ and similar) are hardlinked into the destination by default, so they keep a single copy on disk and survive removal from qBittorrent. Disc archives that need extraction still produce new files. Set `RELAY_LINK_MODE=copy` when downloads and ROMs are on different filesystems or mounts; the app falls back to a copy when linking fails.
+
 The **qBittorrent** button in the header shows the configured URL, downloads root, connection status and qBittorrent/Web API versions, and runs a connection test. Credentials stay in the environment or Kubernetes Secret; the app never returns the API key and stores no connection settings of its own.
 
 New magnets fetch metadata before stopping, and new packs stay stopped while RetroRelay deselects their files. Existing packs retain their selections. Links are limited to explicit HTTPS hosts and the downloader does not follow redirects. Use an uploaded `.torrent` for other sources. The original stays in qBittorrent for seeding. A stopped pack with other incomplete files selected requires a selection review in qBittorrent before RetroRelay will start it. A conflicting destination is reported for manual resolution, and archive paths and PS1 CUE references are validated before publishing.
@@ -62,6 +64,7 @@ Set these values in your environment or in an untracked `.env` for Docker:
 | `DOWNLOADS_DIR` | Mount corresponding to that path prefix, default `/downloads` in Docker |
 | `BATOCERA_ROMS_DIR` | Batocera ROM tree, default `/roms` in Docker |
 | `RELAY_DB` | SQLite file, default `/data/retrorelay.db` in Docker |
+| `RELAY_LINK_MODE` | `hardlink` (default) links directly playable files instead of copying them; `copy` duplicates. Hardlinks need downloads and ROMs on the same filesystem/mount |
 | `BIND_ADDRESS`, `PORT` | Listen address and port, default native `127.0.0.1:8686` |
 
 Example pack configuration:

@@ -21,6 +21,7 @@ const Config = struct {
     link_hosts: []const u8,
     db: [:0]const u8,
     names: [:0]const u8,
+    link: bool,
 };
 var cfg: Config = undefined;
 var add_lock: c.pthread_mutex_t = undefined;
@@ -734,7 +735,8 @@ fn publish(a: A, job: Job, t: Torrent, game: Game, platform: []const u8) !void {
         try extract(a, local, stage, platform);
     } else {
         const copy = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ stage, std.fs.path.basename(game.name) }, 0);
-        try copyImage(local, copy);
+        // Keeping the original name and inode avoids duplicating large archives.
+        if (!cfg.link or c.link(local.ptr, copy.ptr) != 0) try copyImage(local, copy);
     }
     const stage_proof = try std.fmt.allocPrintSentinel(a, "{s}/.retrorelay", .{stage}, 0);
     {
@@ -1056,7 +1058,9 @@ pub fn main() !void {
         for (targets.items) |target| if (eql(u8, target.id, item.id) or eql(u8, target.root, root) or nested(target.root, root) or nested(root, target.root)) return error.InvalidConfiguration;
         try targets.append(a, .{ .id = item.id, .label = item.label, .root = root, .display = if (item.display.len > 0) item.display else root });
     }
-    cfg = .{ .packs = packs, .url = url, .key = key, .remote = remote, .downloads = downloads, .destinations = targets.items, .link_hosts = env("TORRENT_LINK_HOSTS", "minerva-archive.org,www.minerva-archive.org"), .db = try a.dupeSentinel(u8, env("RELAY_DB", "retrorelay.db"), 0), .names = undefined };
+    const link_mode = env("RELAY_LINK_MODE", "hardlink");
+    if (!std.ascii.eqlIgnoreCase(link_mode, "hardlink") and !std.ascii.eqlIgnoreCase(link_mode, "copy")) return error.InvalidConfiguration;
+    cfg = .{ .packs = packs, .url = url, .key = key, .remote = remote, .downloads = downloads, .destinations = targets.items, .link_hosts = env("TORRENT_LINK_HOSTS", "minerva-archive.org,www.minerva-archive.org"), .db = try a.dupeSentinel(u8, env("RELAY_DB", "retrorelay.db"), 0), .names = undefined, .link = std.ascii.eqlIgnoreCase(link_mode, "hardlink") };
     cfg.names = try std.fmt.allocPrintSentinel(a, "{s}/pack-names.json", .{std.fs.path.dirname(cfg.db) orelse "."}, 0);
     const lockpath = try std.fmt.allocPrintSentinel(a, "{s}.lock", .{cfg.db}, 0);
     const lock = c.open(lockpath.ptr, c.O_CREAT | c.O_RDWR | c.O_NOFOLLOW, @as(c.mode_t, 0o600));

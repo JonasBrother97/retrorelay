@@ -255,8 +255,12 @@ def main():
             wait_for(completed)
             assert (root / "roms/psx/Example (USA)/track.bin").read_bytes() == b"disc-fixture"
             assert (root / "roms/ps2/Example II/Example II.iso").read_bytes() == b"fixture-iso"
-            assert (root / "generic/gba/Example GBA/Example GBA.zip").is_file()
-            assert (root / "generic/psvita/Example (Europe)/Example (Europe).zip").read_bytes() == vita_path.read_bytes()
+            gba_out = root / "generic/gba/Example GBA/Example GBA.zip"
+            assert gba_out.is_file()
+            assert os.stat(gba_out).st_ino == os.stat(gba_path / "Example GBA.zip").st_ino
+            vita_out = root / "generic/psvita/Example (Europe)/Example (Europe).zip"
+            assert vita_out.read_bytes() == vita_path.read_bytes()
+            assert os.stat(vita_out).st_ino == os.stat(vita_path).st_ino
             assert (root / "roms/psp/Example (Europe)/Example (Europe).iso").read_bytes() == b"psp-fixture"
             assert not (root / "roms/ps2/Unsafe").exists()
             assert files[ps1][1]["priority"] == 1 and archive.exists()
