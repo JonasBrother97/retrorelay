@@ -6,7 +6,12 @@
 
 A self-hosted **qBittorrent → Batocera** companion written in **Zig**.
 
-[Docker Hub](https://hub.docker.com/r/jonasbrother97/retrorelay) · [Getting started](#getting-started) · [Configuration](#configuration) · [Report a bug](https://github.com/JonasBrother97/retrorelay/issues) · [Buy me a coffee](https://buymeacoffee.com/jonasbrother97)
+[![CI](https://github.com/JonasBrother97/retrorelay/actions/workflows/ci.yml/badge.svg)](https://github.com/JonasBrother97/retrorelay/actions/workflows/ci.yml)
+[![Docker Hub](https://img.shields.io/docker/v/jonasbrother97/retrorelay?label=Docker%20Hub&logo=docker&logoColor=white)](https://hub.docker.com/r/jonasbrother97/retrorelay)
+[![Zig](https://img.shields.io/badge/Zig-0.17.1-f7a41d?logo=zig&logoColor=white)](https://ziglang.org/download/)
+[![Buy Me a Coffee](https://img.shields.io/badge/Support-Buy%20Me%20a%20Coffee-ffdd00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/jonasbrother97)
+
+[Getting started](#getting-started) · [Configuration](#configuration) · [Tests](#tests) · [Report a bug](https://github.com/JonasBrother97/retrorelay/issues)
 
 </div>
 
@@ -50,6 +55,19 @@ Open [RetroRelay locally](http://127.0.0.1:8686). For network access, put the se
 
 Install Zig 0.17.1, make, a C toolchain and the development packages for libcurl, libarchive, SQLite and libmicrohttpd. Run `make`, set the environment variables below, and start `./retrorelay`. Native runs bind to loopback by default.
 
+## Tests
+
+CI runs the same checks on every push and pull request:
+
+| Job | Command |
+| --- | --- |
+| Formatting | `zig fmt --check main.zig torrent.zig` |
+| Unit tests | `zig test torrent.zig` |
+| Build and smoke | `make && python3 tests/smoke.py` |
+| Docker build | `docker build -t retrorelay .` |
+
+The smoke test starts the compiled server with an in-process qBittorrent fixture, so no real qBittorrent instance is needed. It covers torrent ingestion, per-file selection, extraction, PS1/PS2/PSP publishing, companions, reprocessing, the queue filters and the write validation.
+
 ## Configuration
 
 Set these values in your environment or in an untracked `.env` for Docker:
@@ -83,7 +101,7 @@ RetroRelay covers the main file-based consoles and handhelds found in No-Intro a
 
 Pack names are derived from the deepest folder shared by the torrent files, so MiNERVA packs show the console instead of the site name. The interface can rename a pack; the override is stored in `pack-names.json` next to the SQLite file (an empty name returns to the automatic label). A **Console do pack** selector corrects the platform when the folder names are not recognized; **Automático** returns to detection. When a torrent mixes collections or nests the games inside a subfolder, **Conteúdo do pack** selects the folder that holds the real content; only files under that prefix are listed, detected and imported (empty means the torrent root). Configured packs keep the platform from `RELAY_PACKS`. Packs are listed alphabetically. Removing a pack offers app-only, app plus qBittorrent torrent, or app plus torrent and downloaded files. An optional checkbox also deletes the published game folders in the Batocera tree (hardlinks or copies), without touching saves. Job history for the removed pack is cleared. Torrent ingestion supports BitTorrent v1 (including v1-compatible hybrids). Use qBittorrent to configure trackers, seed settings or custom pack layouts. A magnet needs a peer to obtain metadata. The generic destination uses the same platform subdirectories as Batocera for an operator-managed folder.
 
-Run `make && python3 tests/smoke.py` for a local test with a qBittorrent fixture. The container image is published manually. Automated deployments and image scans such as Trivy can follow once the release process is stable.
+The container image is published manually; CI validates formatting, unit tests, the smoke test and the Docker build on every push. Automated image publishing and scans such as Trivy can follow once the release process is stable.
 
 ## References
 
