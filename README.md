@@ -69,6 +69,7 @@ Set these values in your environment or in an untracked `.env` for Docker:
 | `UPDATES_DIR` | Fallback root for update/DLC companion packs on platforms without a Batocera final layout; files are published under `<root>/<platform>` |
 | `BATOCERA_SAVES_DIR` | Batocera `saves` root used for Vita and Xbox 360 content; defaults to the `saves` folder next to `BATOCERA_ROMS_DIR` |
 | `RELAY_WORKERS` | Number of parallel publish workers, 1–4 (default 1). Two workers usually help because extraction is CPU- and disk-bound; more than two can thrash a single HDD |
+| `RELAY_MAX_EXTRACT_GB` | Maximum extracted size per archive/job, in GiB (1–4096, default 160). Guards against zip bombs and corrupt archives; raise it for very large disc images |
 | `RELAY_LINK_MODE` | `hardlink` (default) links directly playable files instead of copying them; `copy` duplicates. Hardlinks need downloads and ROMs on the same filesystem/mount |
 | `BIND_ADDRESS`, `PORT` | Listen address and port, default native `127.0.0.1:8686` |
 

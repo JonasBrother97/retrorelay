@@ -26,6 +26,7 @@ const Config = struct {
     saves: []const u8,
     saves_display: []const u8,
     workers: usize,
+    max_extract: u64,
 };
 var cfg: Config = undefined;
 var add_lock: c.pthread_mutex_t = undefined;
@@ -1132,7 +1133,7 @@ fn extract(a: A, src: [:0]const u8, stage: [:0]const u8, platform: []const u8) !
             if (amount < 0) return error.InvalidZip;
             if (amount == 0) break;
             total += @intCast(amount);
-            if (total > 160 * 1024 * 1024 * 1024) return error.ArchiveLimit;
+            if (total > cfg.max_extract) return error.ArchiveLimit;
             try writeAll(out, buffer[0..@intCast(amount)]);
         }
     }
@@ -1271,7 +1272,7 @@ fn extractTree(a: A, src: [:0]const u8, dest: [:0]const u8) !void {
             if (amount < 0) return error.InvalidZip;
             if (amount == 0) break;
             total += @intCast(amount);
-            if (total > 160 * 1024 * 1024 * 1024) return error.ArchiveLimit;
+            if (total > cfg.max_extract) return error.ArchiveLimit;
             try writeAll(out, buffer[0..@intCast(amount)]);
         }
         count += 1;
@@ -2347,9 +2348,11 @@ pub fn main() !void {
     }
     const workers = std.fmt.parseInt(usize, env("RELAY_WORKERS", "1"), 10) catch return error.InvalidConfiguration;
     if (workers < 1 or workers > 4) return error.InvalidConfiguration;
+    const max_extract_gb = std.fmt.parseInt(u64, env("RELAY_MAX_EXTRACT_GB", "160"), 10) catch return error.InvalidConfiguration;
+    if (max_extract_gb == 0 or max_extract_gb > 4096) return error.InvalidConfiguration;
     const link_mode = env("RELAY_LINK_MODE", "hardlink");
     if (!std.ascii.eqlIgnoreCase(link_mode, "hardlink") and !std.ascii.eqlIgnoreCase(link_mode, "copy")) return error.InvalidConfiguration;
-    cfg = .{ .packs = packs, .url = url, .key = key, .remote = remote, .downloads = downloads, .destinations = targets.items, .link_hosts = env("TORRENT_LINK_HOSTS", "minerva-archive.org,www.minerva-archive.org"), .db = try a.dupeSentinel(u8, env("RELAY_DB", "retrorelay.db"), 0), .names = undefined, .link = std.ascii.eqlIgnoreCase(link_mode, "hardlink"), .saves = saves, .saves_display = saves_display, .workers = workers };
+    cfg = .{ .packs = packs, .url = url, .key = key, .remote = remote, .downloads = downloads, .destinations = targets.items, .link_hosts = env("TORRENT_LINK_HOSTS", "minerva-archive.org,www.minerva-archive.org"), .db = try a.dupeSentinel(u8, env("RELAY_DB", "retrorelay.db"), 0), .names = undefined, .link = std.ascii.eqlIgnoreCase(link_mode, "hardlink"), .saves = saves, .saves_display = saves_display, .workers = workers, .max_extract = max_extract_gb * 1024 * 1024 * 1024 };
     cfg.names = try std.fmt.allocPrintSentinel(a, "{s}/pack-names.json", .{std.fs.path.dirname(cfg.db) orelse "."}, 0);
     const lockpath = try std.fmt.allocPrintSentinel(a, "{s}.lock", .{cfg.db}, 0);
     const lock = c.open(lockpath.ptr, c.O_CREAT | c.O_RDWR | c.O_NOFOLLOW, @as(c.mode_t, 0o600));
