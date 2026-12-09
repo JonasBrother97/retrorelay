@@ -250,8 +250,14 @@ async function refreshJobs() {
     $('queue-prev').disabled = queueOffset === 0;
     $('queue-next').disabled = queueOffset + QUEUE_PAGE >= total;
     for (const job of jobs) {
-      const caption = stateNames[job.state] + (job.state === 'downloading' ? ' · ' + percent(job.progress) : '');
+      const showPct = (job.state === 'downloading' || job.state === 'preparing') && job.progress > 0;
+      const caption = stateNames[job.state] + (showPct ? ' · ' + percent(job.progress) : '');
       const view = row(job.name.split('/').pop(), [options?.destinations.find(x => x.id === job.destination)?.label,job.detail].filter(Boolean).join(' · '));
+      if (showPct) {
+        const bar = element('progress','','row-progress');
+        bar.max = 1; bar.value = job.progress;
+        view.firstChild.append(bar);
+      }
       const badge = element('strong',caption);
       badge.dataset.state = job.state; view.append(badge);
       if (job.state === 'error') {

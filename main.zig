@@ -1094,11 +1094,70 @@ fn checkCue(a: A, stage: [:0]const u8, cue: []const u8) !void {
     if (tracks == 0) return error.InvalidCue;
 }
 
-fn extract(a: A, src: [:0]const u8, stage: [:0]const u8, platform: []const u8) !void {
+fn humanSize(a: A, bytes: u64) []const u8 {
+    const gb = @as(f64, @floatFromInt(bytes)) / (1024.0 * 1024.0 * 1024.0);
+    if (gb >= 1.0) return std.fmt.allocPrint(a, "{d:.1} GiB", .{gb}) catch "";
+    const mb = @as(f64, @floatFromInt(bytes)) / (1024.0 * 1024.0);
+    return std.fmt.allocPrint(a, "{d:.1} MiB", .{mb}) catch "";
+}
+
+fn reportExtraction(a: A, job: Job, expected: u64, written: u64, started: i64, last: *i64) void {
+    const now: i64 = @intCast(c.time(null));
+    if (now - last.* < 2 and written < expected) return;
+    last.* = now;
+    const elapsed: i64 = @max(1, now - started);
+    const pct: f64 = if (expected == 0) 0 else @min(1.0, @as(f64, @floatFromInt(written)) / @as(f64, @floatFromInt(expected)));
+    var detail: []const u8 = "";
+    if (expected > 0) {
+        const rate = @as(f64, @floatFromInt(written)) / @as(f64, @floatFromInt(elapsed));
+        const pending = if (written >= expected) 0 else expected - written;
+        const remaining: u64 = if (rate > 0) @intFromFloat(@as(f64, @floatFromInt(pending)) / rate) else 0;
+        const eta = if (remaining >= 120) std.fmt.allocPrint(a, "{d} min", .{remaining / 60}) catch "" else std.fmt.allocPrint(a, "{d}s", .{remaining}) catch "";
+        detail = std.fmt.allocPrint(a, "{s} de {s} · ETA {s}", .{ humanSize(a, written), humanSize(a, expected), eta }) catch "";
+    } else {
+        detail = std.fmt.allocPrint(a, "{s} extraídos", .{humanSize(a, written)}) catch "";
+    }
+    update(job, "preparing", pct, detail);
+}
+
+fn archiveExpectedSize(src: [:0]const u8, platform: []const u8, all_entries: bool) !u64 {
     const archive = c.archive_read_new() orelse return error.InvalidZip;
     defer _ = c.archive_read_free(archive);
     if (c.archive_read_support_format_zip(archive) != c.ARCHIVE_OK or
         c.archive_read_open_filename(archive, src.ptr, 128 * 1024) != c.ARCHIVE_OK) return error.InvalidZip;
+    var entry: ?*c.struct_archive_entry = null;
+    var total: u64 = 0;
+    while (true) {
+        const result = c.archive_read_next_header(archive, &entry);
+        if (result == c.ARCHIVE_EOF) break;
+        if (result != c.ARCHIVE_OK) return error.InvalidZip;
+        const raw = c.archive_entry_pathname(entry);
+        if (raw == null) return error.InvalidZip;
+        const path = std.mem.trimEnd(u8, std.mem.span(raw), "/");
+        const kind = c.archive_entry_filetype(entry);
+        var include = all_entries;
+        if (!all_entries) {
+            const name = std.fs.path.basename(path);
+            include = direct(name, platform) or eqExt(name, ".cue") or eqExt(name, ".gdi") or eqExt(name, ".ccd") or
+                eqExt(name, ".bin") or eqExt(name, ".img") or eqExt(name, ".raw");
+        }
+        if (kind == 0o100000 and include) {
+            const size = c.archive_entry_size(entry);
+            if (size > 0) total += @intCast(size);
+        }
+        if (c.archive_read_data_skip(archive) != c.ARCHIVE_OK) return error.InvalidZip;
+    }
+    return total;
+}
+
+fn extract(a: A, src: [:0]const u8, stage: [:0]const u8, platform: []const u8, job: Job) !void {
+    const archive = c.archive_read_new() orelse return error.InvalidZip;
+    defer _ = c.archive_read_free(archive);
+    if (c.archive_read_support_format_zip(archive) != c.ARCHIVE_OK or
+        c.archive_read_open_filename(archive, src.ptr, 128 * 1024) != c.ARCHIVE_OK) return error.InvalidZip;
+    const expected = archiveExpectedSize(src, platform, false) catch 0;
+    const started: i64 = @intCast(c.time(null));
+    var last = started - 2;
     var names: std.ArrayList([]const u8) = .empty;
     var total: u64 = 0;
     var launchable = false;
@@ -1135,6 +1194,7 @@ fn extract(a: A, src: [:0]const u8, stage: [:0]const u8, platform: []const u8) !
             total += @intCast(amount);
             if (total > cfg.max_extract) return error.ArchiveLimit;
             try writeAll(out, buffer[0..@intCast(amount)]);
+            reportExtraction(a, job, expected, total, started, &last);
         }
     }
     if (!launchable) return error.NoDiscImage;
@@ -1201,7 +1261,7 @@ fn publishFlat(a: A, job: Job, t: Torrent, game: Game, target: Destination, plat
         }
         if (c.mkdir(stage.ptr, 0o755) != 0) return error.WriteFailed;
         defer removeTree(a, stage) catch {};
-        try extractTree(a, local, stage);
+        try extractTree(a, local, stage, job);
         if (c.renameat2(c.AT_FDCWD, stage.ptr, c.AT_FDCWD, out_dir.ptr, c.RENAME_NOREPLACE) != 0) {
             if (c.lstat(out_dir.ptr, &st) == 0) {
                 update(job, "ready", 1, out_location);
@@ -1239,11 +1299,14 @@ fn mkdirDir(a: A, base: [:0]const u8, rel_dir: []const u8) !void {
     }
 }
 
-fn extractTree(a: A, src: [:0]const u8, dest: [:0]const u8) !void {
+fn extractTree(a: A, src: [:0]const u8, dest: [:0]const u8, job: Job) !void {
     const archive = c.archive_read_new() orelse return error.InvalidZip;
     defer _ = c.archive_read_free(archive);
     if (c.archive_read_support_format_zip(archive) != c.ARCHIVE_OK or
         c.archive_read_open_filename(archive, src.ptr, 128 * 1024) != c.ARCHIVE_OK) return error.InvalidZip;
+    const expected = archiveExpectedSize(src, "", true) catch 0;
+    const started: i64 = @intCast(c.time(null));
+    var last = started - 2;
     var entry: ?*c.struct_archive_entry = null;
     var total: u64 = 0;
     var count: usize = 0;
@@ -1274,6 +1337,7 @@ fn extractTree(a: A, src: [:0]const u8, dest: [:0]const u8) !void {
             total += @intCast(amount);
             if (total > cfg.max_extract) return error.ArchiveLimit;
             try writeAll(out, buffer[0..@intCast(amount)]);
+            reportExtraction(a, job, expected, total, started, &last);
         }
         count += 1;
         if (count > 20000) return error.ArchiveLimit;
@@ -1293,8 +1357,8 @@ fn publishVitaGame(a: A, job: Job, t: Torrent, game: Game, target: Destination) 
     const local = try localPath(a, t, game);
     const stage = try stageDir(a, cfg.saves, "psvita", job);
     defer removePath(a, stage) catch {};
-    update(job, "preparing", 1, "");
-    try extractTree(a, local, stage);
+    update(job, "preparing", 0, "Preparando…");
+    try extractTree(a, local, stage, job);
     const names = try dirNames(a, stage);
     var title: []const u8 = "";
     var root_title = false;
@@ -1333,8 +1397,8 @@ fn publishVitaCompanion(a: A, job: Job, t: Torrent, game: Game) !void {
     const local = try localPath(a, t, game);
     const stage = try stageDir(a, cfg.saves, "psvita", job);
     defer removePath(a, stage) catch {};
-    update(job, "preparing", 1, "");
-    try extractTree(a, local, stage);
+    update(job, "preparing", 0, "Preparando…");
+    try extractTree(a, local, stage, job);
     const kind = media.fileKind(a, job.name) catch "update";
     var location: []const u8 = "";
     const patch_dir = try std.fmt.allocPrintSentinel(a, "{s}/patch", .{stage}, 0);
@@ -1389,8 +1453,8 @@ fn publishXboxCompanion(a: A, job: Job, t: Torrent, game: Game) !void {
     const local = try localPath(a, t, game);
     const stage = try stageDir(a, cfg.saves, "xbox360", job);
     defer removePath(a, stage) catch {};
-    update(job, "preparing", 1, "");
-    try extractTree(a, local, stage);
+    update(job, "preparing", 0, "Preparando…");
+    try extractTree(a, local, stage, job);
     const names = try dirNames(a, stage);
     if (names.items.len != 1 or !isHexId(names.items[0])) return error.UnsupportedLayout;
     const title = names.items[0];
@@ -1453,9 +1517,9 @@ fn publish(a: A, job: Job, t: Torrent, game: Game, platform: []const u8) !void {
     }
     if (c.mkdir(stage.ptr, 0o755) != 0) return error.WriteFailed;
     defer clearStage(a, stage);
-    update(job, "preparing", 1, "");
+    update(job, "preparing", 0, "Preparando…");
     if (eqExt(game.name, ".zip") and !direct(game.name, platform)) {
-        try extract(a, local, stage, platform);
+        try extract(a, local, stage, platform, job);
     } else {
         const copy = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ stage, std.fs.path.basename(game.name) }, 0);
         // Keeping the original name and inode avoids duplicating large archives.
