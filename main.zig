@@ -1132,7 +1132,7 @@ fn extract(a: A, src: [:0]const u8, stage: [:0]const u8, platform: []const u8) !
             if (amount < 0) return error.InvalidZip;
             if (amount == 0) break;
             total += @intCast(amount);
-            if (total > 24 * 1024 * 1024 * 1024) return error.ArchiveLimit;
+            if (total > 160 * 1024 * 1024 * 1024) return error.ArchiveLimit;
             try writeAll(out, buffer[0..@intCast(amount)]);
         }
     }
@@ -1271,11 +1271,11 @@ fn extractTree(a: A, src: [:0]const u8, dest: [:0]const u8) !void {
             if (amount < 0) return error.InvalidZip;
             if (amount == 0) break;
             total += @intCast(amount);
-            if (total > 24 * 1024 * 1024 * 1024) return error.ArchiveLimit;
+            if (total > 160 * 1024 * 1024 * 1024) return error.ArchiveLimit;
             try writeAll(out, buffer[0..@intCast(amount)]);
         }
         count += 1;
-        if (count > 4096) return error.ArchiveLimit;
+        if (count > 20000) return error.ArchiveLimit;
     }
 }
 
@@ -1518,7 +1518,8 @@ fn explain(err: anyerror) []const u8 {
         error.PathUnavailable => "O arquivo ainda não está disponível no caminho final do HDD.",
         error.DestinationExists, error.PublicationFailed => "Já existe um destino ou o HDD recusou a publicação. O jogo existente foi preservado.",
         error.InvalidZip, error.InvalidCue, error.MissingTrack, error.NoDiscImage => "O arquivo não contém uma imagem válida ou está faltando uma faixa do disco.",
-        error.UnsafePath, error.DuplicateEntry, error.ArchiveLimit => "O ZIP ou seu caminho contém entradas incompatíveis com a importação.",
+        error.UnsafePath, error.DuplicateEntry => "O ZIP ou seu caminho contém entradas incompatíveis com a importação.",
+        error.ArchiveLimit => "O arquivo excede o limite de tamanho ou tem entradas demais.",
         error.FileChanged => "O arquivo foi removido ou mudou no qBittorrent.",
         error.UnsupportedLayout => "O pacote não tem o formato esperado para o console.",
         error.WriteFailed => "Não consegui gravar na pasta final do console.",
