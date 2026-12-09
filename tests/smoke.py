@@ -312,6 +312,9 @@ def main():
             assert [j["idx"] for j in req("/api/jobs")] == [9]
             result = enqueue(ps1, 1)
             assert result["ok"] and result["companions"] == 2
+            report = next(item for item in result["details"] if item["idx"] == 1)
+            assert len(report["companions"]) == 2
+            assert {entry["kind"] for entry in report["companions"]} == {"update", "dlc"}
             batch = dict(pack=ps2, destination="batocera", items=[dict(file=4), dict(file=5)])
             assert req("/api/jobs",json.dumps(batch).encode(),"application/json")["count"] == 2
             assert enqueue(gba, 0, "folder")["ok"]

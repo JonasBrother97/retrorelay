@@ -1616,6 +1616,80 @@ fn importDownloaded(a: A, pack: Pack) !usize {
     return specs.items.len;
 }
 
+const CompanionPick = struct { hash: []const u8, game: Game, platform: []const u8 };
+const CompanionInfo = struct { name: []const u8, kind: []const u8 };
+const BaseReport = struct { name: []const u8, idx: u32, companions: []const CompanionInfo };
+
+fn collectCompanions(
+    a: A,
+    base_hash: []const u8,
+    base: Game,
+    base_platform: []const u8,
+    scoped: []const Game,
+    catalog: *std.StringHashMap([]const Game),
+    packs: []const Pack,
+    installed_title: []const u8,
+    existing: *const std.StringHashMap(void),
+) !std.ArrayList(CompanionPick) {
+    var picks: std.ArrayList(CompanionPick) = .empty;
+    var best_update: ?CompanionPick = null;
+    for (scoped) |candidate| {
+        if (eql(u8, candidate.name, base.name)) continue;
+        if (installed_title.len > 0) {
+            const candidate_title = bracketTitleId(candidate.name);
+            if (candidate_title.len > 0 and !eql(u8, candidate_title, installed_title)) continue;
+        }
+        const kind = media.fileKind(a, candidate.name) catch continue;
+        if (eql(u8, kind, "base")) continue;
+        if (!(media.companionOf(a, base.name, candidate.name) catch false)) continue;
+        if (!supported(candidate, base_platform)) continue;
+        if (eql(u8, kind, "update")) {
+            if (!languageAllowed(a, base.name, candidate.name)) continue;
+            const pick = CompanionPick{ .hash = base_hash, .game = candidate, .platform = base_platform };
+            if (best_update == null or updateBetter(a, base.name, candidate, best_update.?.game)) best_update = pick;
+            continue;
+        }
+        const key = try std.fmt.allocPrint(a, "{s}:{d}", .{ base_hash, candidate.index });
+        if (existing.contains(key)) continue;
+        try picks.append(a, .{ .hash = base_hash, .game = candidate, .platform = base_platform });
+    }
+    for (packs) |other| {
+        if (!eql(u8, other.role, "companions") or other.pending or eql(u8, other.hash, base_hash)) continue;
+        const other_platform = if (other.platform.len > 0) other.platform else base_platform;
+        if (!eql(u8, other_platform, base_platform)) continue;
+        const entries = catalog.get(other.hash) orelse blk: {
+            const list = files(a, other.hash) catch continue;
+            const list_scoped = scopedFiles(a, list, other.path) catch list;
+            try catalog.put(other.hash, list_scoped);
+            break :blk list_scoped;
+        };
+        for (entries) |candidate| {
+            if (installed_title.len > 0) {
+                const candidate_title = bracketTitleId(candidate.name);
+                if (candidate_title.len > 0 and !eql(u8, candidate_title, installed_title)) continue;
+            }
+            const kind = media.fileKind(a, candidate.name) catch continue;
+            if (eql(u8, kind, "base")) continue;
+            if (!(media.companionOf(a, base.name, candidate.name) catch false)) continue;
+            if (!supported(candidate, other_platform)) continue;
+            if (eql(u8, kind, "update")) {
+                if (!languageAllowed(a, base.name, candidate.name)) continue;
+                const pick = CompanionPick{ .hash = other.hash, .game = candidate, .platform = other_platform };
+                if (best_update == null or updateBetter(a, base.name, candidate, best_update.?.game)) best_update = pick;
+                continue;
+            }
+            const key = try std.fmt.allocPrint(a, "{s}:{d}", .{ other.hash, candidate.index });
+            if (existing.contains(key)) continue;
+            try picks.append(a, .{ .hash = other.hash, .game = candidate, .platform = other_platform });
+        }
+    }
+    if (best_update) |best| {
+        const key = try std.fmt.allocPrint(a, "{s}:{d}", .{ best.hash, best.game.index });
+        if (!existing.contains(key)) try picks.append(a, best);
+    }
+    return picks;
+}
+
 const ScanResult = struct { checked: usize, added: usize };
 
 fn scanUpdates(a: A, pack: Pack) !ScanResult {
@@ -1659,59 +1733,11 @@ fn scanUpdates(a: A, pack: Pack) !ScanResult {
             installed_title = installed.get(base_key) orelse "";
             if (installed_title.len == 0) continue;
         }
-        var best_update: ?struct { hash: []const u8, game: Game } = null;
-        for (scoped) |candidate| {
-            if (eql(u8, candidate.name, base.name)) continue;
-            if (installed_title.len > 0) {
-                const candidate_title = bracketTitleId(candidate.name);
-                if (candidate_title.len > 0 and !eql(u8, candidate_title, installed_title)) continue;
-            }
-            const candidate_kind = media.fileKind(a, candidate.name) catch continue;
-            if (eql(u8, candidate_kind, "base")) continue;
-            if (!(media.companionOf(a, base.name, candidate.name) catch false)) continue;
-            if (!supported(candidate, base_platform)) continue;
-            if (eql(u8, candidate_kind, "update")) {
-                if (!languageAllowed(a, base.name, candidate.name)) continue;
-                if (best_update == null or updateBetter(a, base.name, candidate, best_update.?.game))
-                    best_update = .{ .hash = pack.hash, .game = candidate };
-                continue;
-            }
-            if (existing.contains(try std.fmt.allocPrint(a, "{s}:{d}", .{ pack.hash, candidate.index }))) continue;
-            _ = try addSpec(a, &specs, &seen, pack.hash, candidate, base_platform, "updates");
-        }
-        for (packs) |other| {
-            if (!eql(u8, other.role, "companions") or other.pending or eql(u8, other.hash, pack.hash)) continue;
-            const other_platform = if (other.platform.len > 0) other.platform else base_platform;
-            if (!eql(u8, other_platform, base_platform)) continue;
-            const entries = catalog.get(other.hash) orelse blk: {
-                const list = files(a, other.hash) catch continue;
-                const list_scoped = scopedFiles(a, list, other.path) catch list;
-                try catalog.put(other.hash, list_scoped);
-                break :blk list_scoped;
-            };
-            for (entries) |candidate| {
-                if (installed_title.len > 0) {
-                    const candidate_title = bracketTitleId(candidate.name);
-                    if (candidate_title.len > 0 and !eql(u8, candidate_title, installed_title)) continue;
-                }
-                const candidate_kind = media.fileKind(a, candidate.name) catch continue;
-                if (eql(u8, candidate_kind, "base")) continue;
-                if (!(media.companionOf(a, base.name, candidate.name) catch false)) continue;
-                if (!supported(candidate, other_platform)) continue;
-                if (eql(u8, candidate_kind, "update")) {
-                    if (!languageAllowed(a, base.name, candidate.name)) continue;
-                    if (best_update == null or updateBetter(a, base.name, candidate, best_update.?.game))
-                        best_update = .{ .hash = other.hash, .game = candidate };
-                    continue;
-                }
-                if (existing.contains(try std.fmt.allocPrint(a, "{s}:{d}", .{ other.hash, candidate.index }))) continue;
-                _ = try addSpec(a, &specs, &seen, other.hash, candidate, other_platform, "updates");
-            }
-        }
-        if (best_update) |best| {
-            const key = try std.fmt.allocPrint(a, "{s}:{d}", .{ best.hash, best.game.index });
-            if (!existing.contains(key) and !seen.contains(key))
-                _ = try addSpec(a, &specs, &seen, best.hash, best.game, base_platform, "updates");
+        const picks = collectCompanions(a, pack.hash, base, base_platform, scoped, &catalog, packs, installed_title, &existing) catch continue;
+        for (picks.items) |pick| {
+            const key = try std.fmt.allocPrint(a, "{s}:{d}", .{ pick.hash, pick.game.index });
+            if (seen.contains(key)) continue;
+            _ = try addSpec(a, &specs, &seen, pick.hash, pick.game, base_platform, "updates");
         }
     }
     try putJobs(specs.items);
@@ -2244,41 +2270,40 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
             if (!is_companion) bases.append(a, spec) catch return c.MHD_NO;
         }
         var companions: usize = 0;
-        if (!companion_pack and updates_target != null and bases.items.len > 0) {
+        var reports: std.ArrayList(BaseReport) = .empty;
+        if (!companion_pack and (updates_target != null or cfg.saves.len > 0) and bases.items.len > 0) {
             var catalog = std.StringHashMap([]const Game).init(a);
-            for (bases.items) |base| {
-                for (scoped) |candidate| {
-                    const candidate_kind = media.fileKind(a, candidate.name) catch continue;
-                    if (eql(u8, candidate_kind, "base")) continue;
-                    if (!(media.companionOf(a, base.game.name, candidate.name) catch false)) continue;
-                    if (!supported(candidate, base.platform)) continue;
-                    if (hasNewerUpdate(a, base.game.name, candidate, scoped)) continue;
-                    if (addSpec(a, &specs, &seen, batch.pack, candidate, base.platform, "updates") catch false) companions += 1;
+            var existing = std.StringHashMap(void).init(a);
+            {
+                const db = openDb() catch return fail(a, conn, 500, "Banco de tarefas indisponível.");
+                defer _ = c.sqlite3_close(db);
+                const q = statement(db, "SELECT hash,idx FROM jobs WHERE state IN ('queued','downloading','preparing','ready')") catch return c.MHD_NO;
+                defer _ = c.sqlite3_finalize(q);
+                while (c.sqlite3_step(q) == c.SQLITE_ROW) {
+                    const hash_text = c.sqlite3_column_text(q, 0)[0..@intCast(c.sqlite3_column_bytes(q, 0))];
+                    const key = std.fmt.allocPrint(a, "{s}:{d}", .{ hash_text, c.sqlite3_column_int64(q, 1) }) catch return c.MHD_NO;
+                    existing.put(key, {}) catch return c.MHD_NO;
                 }
-                const packs = packsAt(a) catch return c.MHD_NO;
-                for (packs) |other| {
-                    if (!eql(u8, other.role, "companions") or eql(u8, other.hash, batch.pack) or other.pending) continue;
-                    const other_platform = if (other.platform.len > 0) other.platform else base.platform;
-                    if (!eql(u8, other_platform, base.platform)) continue;
-                    const entries = catalog.get(other.hash) orelse blk: {
-                        const list = files(a, other.hash) catch continue;
-                        const scoped_list = scopedFiles(a, list, other.path) catch list;
-                        catalog.put(other.hash, scoped_list) catch return c.MHD_NO;
-                        break :blk scoped_list;
-                    };
-                    for (entries) |candidate| {
-                        const candidate_kind = media.fileKind(a, candidate.name) catch continue;
-                        if (eql(u8, candidate_kind, "base")) continue;
-                        if (!(media.companionOf(a, base.game.name, candidate.name) catch false)) continue;
-                        if (!supported(candidate, other_platform)) continue;
-                        if (hasNewerUpdate(a, base.game.name, candidate, entries)) continue;
-                        if (addSpec(a, &specs, &seen, other.hash, candidate, other_platform, "updates") catch false) companions += 1;
+            }
+            const packs = packsAt(a) catch return c.MHD_NO;
+            for (bases.items) |base| {
+                const picks = collectCompanions(a, batch.pack, base.game, base.platform, scoped, &catalog, packs, "", &existing) catch continue;
+                var infos: std.ArrayList(CompanionInfo) = .empty;
+                for (picks.items) |pick| {
+                    const key = std.fmt.allocPrint(a, "{s}:{d}", .{ pick.hash, pick.game.index }) catch return c.MHD_NO;
+                    if (seen.contains(key)) continue;
+                    const kind = media.fileKind(a, pick.game.name) catch "update";
+                    if (addSpec(a, &specs, &seen, pick.hash, pick.game, pick.platform, "updates") catch false) {
+                        companions += 1;
+                        infos.append(a, .{ .name = pick.game.name, .kind = kind }) catch return c.MHD_NO;
+                        existing.put(key, {}) catch return c.MHD_NO;
                     }
                 }
+                reports.append(a, .{ .name = base.game.name, .idx = base.game.index, .companions = infos.items }) catch return c.MHD_NO;
             }
         }
         putJobs(specs.items) catch return fail(a, conn, 500, "Não consegui registrar as tarefas.");
-        return sendJson(a, conn, 202, .{ .ok = true, .count = batch.items.len, .companions = companions });
+        return sendJson(a, conn, 202, .{ .ok = true, .count = batch.items.len, .companions = companions, .details = reports.items });
     }
     return fail(a, conn, 404, "Página não encontrada.");
 }

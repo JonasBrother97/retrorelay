@@ -279,6 +279,26 @@ async function refreshJobs() {
     $('queue-status').textContent = error.message;
   }
 }
+function showQueueReport(result) {
+  const details = result.details || [];
+  const list = $('queue-report-list');
+  list.replaceChildren();
+  const limit = 100;
+  for (const detail of details.slice(0, limit)) {
+    const row = element('div','','report-row');
+    const title = element('strong', detail.name.split('/').pop());
+    const info = element('div','','meta');
+    info.textContent = detail.companions?.length
+      ? detail.companions.map(c => `${c.name.split('/').pop()} (${c.kind === 'update' ? 'update' : 'DLC'})`).join(' · ')
+      : 'Sem updates/DLC encontrados.';
+    row.append(title, info);
+    list.append(row);
+  }
+  if (details.length > limit) list.append(element('p', `+${details.length - limit} jogo(s) não listados.`, 'meta'));
+  const total = details.reduce((sum, detail) => sum + (detail.companions?.length || 0), 0);
+  $('queue-report-summary').textContent = `${result.count} jogo(s) enviado(s) · ${total} update/DLC adicionado(s)${total ? '' : ' (nenhum encontrado)'}.`;
+  $('queue-report-dialog').showModal();
+}
 function updateRoleButton() {
   const hash = $('pack').value;
   const all = hash === ALL;
@@ -503,7 +523,7 @@ $('import-downloaded').addEventListener('click',async () => {
   $('status').textContent = all ? 'Importando baixados de todos os packs…' : 'Importando baixados…';
   try {
     const result=await api('/api/packs/import',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':'application/json'},body:JSON.stringify({hash: all ? '' : hash})});
-    $('status').textContent = result.count ? result.count + ' jogo(s) enviado(s) à fila.' : 'Nenhum jogo baixado faltando importar.';
+    $('status').textContent = result.count ? result.count + ' jogo(s) enviado(s) à fila. Updates/DLC não entram por aqui; use "Baixar updates/DLC faltantes".' : 'Nenhum jogo baixado faltando importar.';
     await refreshJobs();
   } catch (error) { $('status').textContent=error.message; }
   finally { $('import-downloaded').disabled=false; updateRoleButton(); }
@@ -682,6 +702,7 @@ $('send').addEventListener('click',async () => {
       ignored.add(key);
     }
     $('status').textContent=result.companions ? `${items.length} jogo(s) enviado(s) à fila · ${result.companions} update/DLC.` : `${items.length} jogo(s) enviado(s) à fila.`;
+    showQueueReport(result);
   } catch(error) {
     $('status').textContent=error.message;
   }
@@ -723,6 +744,7 @@ for (const chip of document.querySelectorAll('.queue-filter')) {
     refreshJobs();
   });
 }
+$('queue-report-close').addEventListener('click',() => $('queue-report-dialog').close());
 $('queue-prev').addEventListener('click',() => { queueOffset = Math.max(0, queueOffset - QUEUE_PAGE); refreshJobs(); });
 $('queue-next').addEventListener('click',() => { queueOffset += QUEUE_PAGE; refreshJobs(); });
 setInterval(refreshJobs,3000);

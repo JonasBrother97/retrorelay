@@ -453,3 +453,9 @@ progress { width: 100%; height: 8px; accent-color: var(--accent); }
   .tabs a { padding: 7px 11px; }
   .footer { flex-direction: column; }
 }
+
+.report-list{max-height:46vh;overflow:auto;margin:10px 0;border:1px solid var(--line);border-radius:10px}
+.report-row{padding:10px 12px;border-bottom:1px solid var(--line-soft)}
+.report-row:last-child{border-bottom:0}
+.report-row strong{display:block;overflow-wrap:anywhere}
+.report-row .meta{margin-top:3px}
