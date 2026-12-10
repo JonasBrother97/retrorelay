@@ -282,15 +282,28 @@ button:disabled { opacity: .45; cursor: not-allowed; }
   border-radius: 8px;
   background: #141820;
 }
-.content-item code {
+.content-item { flex-wrap: wrap; }
+.content-item code, .content-item .content-path {
   flex: 1;
-  min-width: 0;
+  min-width: 160px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: .78rem;
+  text-align: left;
 }
+.content-item .content-path {
+  min-height: 0;
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.content-item .content-path:hover:not(:disabled) { border-color: var(--line); background: #1b2029; }
 .content-item select { max-width: 190px; }
+.content-item select.content-role { max-width: 150px; }
 .content-item button { min-height: 30px; padding: 4px 10px; font-size: .78rem; }
 .destination { display: grid; gap: 6px; }
 .destination select { min-width: 165px; }

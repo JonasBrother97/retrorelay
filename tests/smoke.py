@@ -55,7 +55,8 @@ def main():
         saturn: [dict(index=11, name="Redump/Sega - Saturn/Example (USA).zip", progress=0, priority=0, size=0)],
         slow: [dict(index=12, name="Slow/Example.zip", progress=0.5, priority=1, size=100)],
         mixed: [dict(index=60, name="Minerva_Myrient/Sony - PlayStation/Game A (USA).zip", progress=1, priority=0, size=0),
-                dict(index=61, name="Minerva_Myrient/Nintendo - Super Nintendo/Game B (USA).zip", progress=1, priority=0, size=0)],
+                dict(index=61, name="Minerva_Myrient/Nintendo - Super Nintendo/Game B (USA).zip", progress=1, priority=0, size=0),
+                dict(index=62, name="Minerva_Myrient/Updates/Game A (USA) [UPD].zip", progress=0, priority=0, size=0)],
         companion: [dict(index=20, name="pack/Example (USA) [UPD].zip", progress=0, priority=0, size=0),
                     dict(index=21, name="pack/Example (USA) [DLC].zip", progress=0, priority=0, size=0),
                     dict(index=22, name="pack/Other (USA) [UPD].zip", progress=0, priority=0, size=0)],
@@ -126,7 +127,7 @@ def main():
                 assert action["deleteFiles"] in (["false"], ["true"])
                 torrents.pop(action["hashes"][0], None)
             elif endpoint == "start":
-                assert action["hashes"] in ([ps1], [gba], [psp], [saturn], [companion])
+                assert action["hashes"] in ([ps1], [gba], [psp], [saturn], [companion], [mixed])
                 for row in files[action["hashes"][0]]:
                     if row["priority"]:
                         row["progress"] = 1
@@ -207,6 +208,11 @@ def main():
         with zipfile.ZipFile(mixed_snes, "w") as z:
             z.writestr("Game B (USA).sfc", b"mixed-snes")
         files[mixed][1]["size"] = mixed_snes.stat().st_size
+        mixed_upd = root / "downloads/mixed/Minerva_Myrient/Updates/Game A (USA) [UPD].zip"
+        mixed_upd.parent.mkdir(parents=True)
+        with zipfile.ZipFile(mixed_upd, "w") as z:
+            z.writestr("update.bin", b"mixed-update")
+        files[mixed][2]["size"] = mixed_upd.stat().st_size
         comp_path = root / "downloads/companion/pack"
         comp_path.mkdir(parents=True)
         for row, data in [(files[companion][0], b"update"), (files[companion][1], b"dlc"), (files[companion][2], b"other")]:
@@ -423,19 +429,24 @@ def main():
             else:
                 raise AssertionError("accepted a duplicated content path")
             chosen = req("/api/packs/contents", json.dumps(dict(hash=mixed, contents=[
-                dict(path="Minerva_Myrient/Sony - PlayStation", platform="psx"),
-                dict(path="Minerva_Myrient/Nintendo - Super Nintendo", platform="snes"),
+                dict(path="Minerva_Myrient/Sony - PlayStation", platform="psx", role="games"),
+                dict(path="Minerva_Myrient/Nintendo - Super Nintendo", platform="snes", role="games"),
+                dict(path="Minerva_Myrient/Updates", platform="psx", role="companions"),
             ])).encode(), "application/json")
-            assert chosen["ok"] and len(chosen["contents"]) == 2
+            assert chosen["ok"] and chosen["role"] == "games" and len(chosen["contents"]) == 3
             assert next(p for p in req("/api/packs") if p["hash"] == mixed)["contents"] == chosen["contents"]
             mixed_files = req("/api/files?" + urlencode(dict(pack=mixed)))
             assert mixed_files["total"] == 2
             assert {g["index"]: g["platform"] for g in mixed_files["items"]} == {60: "psx", 61: "snes"}
             mixed_batch = dict(pack=mixed, destination="batocera", items=[dict(file=60), dict(file=61)])
-            assert req("/api/jobs", json.dumps(mixed_batch).encode(), "application/json")["count"] == 2
-            wait_for(lambda: {(j["idx"], j["state"]) for j in req("/api/jobs") if j["hash"] == mixed} == {(60, "ready"), (61, "ready")})
+            mixed_result = req("/api/jobs", json.dumps(mixed_batch).encode(), "application/json")
+            assert mixed_result["count"] == 2 and mixed_result["companions"] == 1
+            assert [c["kind"] for c in next(d for d in mixed_result["details"] if d["idx"] == 60)["companions"]] == ["update"]
+            wait_for(lambda: {(j["idx"], j["state"]) for j in req("/api/jobs") if j["hash"] == mixed} == {(60, "ready"), (61, "ready"), (62, "ready")})
             assert (root / "roms/psx/Game A (USA)/track.bin").read_bytes() == b"mixed-psx"
             assert (root / "roms/snes/Game B (USA)/Game B (USA).zip").is_file()
+            with zipfile.ZipFile(root / "updates/psx/Game A (USA) [UPD].zip") as z:
+                assert z.read("update.bin") == b"mixed-update"
             assert enqueue(slow, 12)["ok"]
             wait_for(lambda: any(j["idx"] == 12 and j["state"] == "downloading" for j in req("/api/jobs")))
             active = req("/api/files?" + urlencode(dict(pack=slow,status="active")))
@@ -503,7 +514,7 @@ def main():
             assert [event[0] for event in mutations].count("add") == 2
             all_reprocess = req("/api/packs/reprocess", json.dumps(dict(hash="")).encode(), "application/json")
             assert all_reprocess["ok"] and all_reprocess["count"] >= 1
-            print("PASS: migration, magnet metadata-only, torrent upload, pack name, per-file selection, PS1 extraction, PS2 ISO, PSP extraction, ZIP passthrough, multi-content pack, generic destination and write validation.")
+            print("PASS: migration, magnet metadata-only, torrent upload, pack name, per-file selection, PS1 extraction, PS2 ISO, PSP extraction, ZIP passthrough, multi-content pack with per-folder roles, generic destination and write validation.")
         finally:
             proc.terminate()
             proc.wait(timeout=5)

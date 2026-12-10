@@ -3,7 +3,7 @@ const c = @import("bindings.zig");
 const media = @import("torrent.zig");
 const A = std.mem.Allocator;
 const eql = std.mem.eql;
-const Content = struct { path: []const u8 = "", platform: []const u8 = "" };
+const Content = struct { path: []const u8 = "", platform: []const u8 = "", role: []const u8 = "" };
 const Pack = struct {
     hash: []const u8,
     platform: []const u8 = "",
@@ -151,7 +151,7 @@ fn packsAt(a: A) ![]Pack {
     }
     var contents = std.StringHashMap(std.ArrayList(Content)).init(a);
     {
-        const cs = try statement(db, "SELECT hash,path,platform FROM pack_contents ORDER BY rowid");
+        const cs = try statement(db, "SELECT hash,path,platform,role FROM pack_contents ORDER BY rowid");
         defer _ = c.sqlite3_finalize(cs);
         while (true) {
             const result = c.sqlite3_step(cs);
@@ -159,7 +159,7 @@ fn packsAt(a: A) ![]Pack {
             if (result != c.SQLITE_ROW) return error.Database;
             const list = try contents.getOrPut(try col(a, cs, 0));
             if (!list.found_existing) list.value_ptr.* = .empty;
-            try list.value_ptr.append(a, .{ .path = try col(a, cs, 1), .platform = try col(a, cs, 2) });
+            try list.value_ptr.append(a, .{ .path = try col(a, cs, 1), .platform = try col(a, cs, 2), .role = try col(a, cs, 3) });
         }
     }
     while (true) {
@@ -561,11 +561,12 @@ fn saveContents(db: *c.sqlite3, hash: []const u8, contents: []const Content) !vo
         _ = c.sqlite3_exec(db, "ROLLBACK", null, null, null);
         return error.Database;
     }
-    const insert = try statement(db, "INSERT OR REPLACE INTO pack_contents(hash,path,platform) VALUES(?,?,?)");
+    const insert = try statement(db, "INSERT OR REPLACE INTO pack_contents(hash,path,platform,role) VALUES(?,?,?,?)");
     for (contents) |content| {
         bind(insert, 1, hash);
         bind(insert, 2, content.path);
         bind(insert, 3, content.platform);
+        bind(insert, 4, content.role);
         const inserted = c.sqlite3_step(insert);
         _ = c.sqlite3_reset(insert);
         if (inserted != c.SQLITE_DONE) {
@@ -578,9 +579,10 @@ fn saveContents(db: *c.sqlite3, hash: []const u8, contents: []const Content) !vo
     if (c.sqlite3_exec(db, "COMMIT", null, null, null) != c.SQLITE_OK) return error.Database;
 }
 
-fn validateContent(path: []const u8, platform: []const u8, entries: []const Game) !void {
+fn validateContent(path: []const u8, platform: []const u8, role: []const u8, entries: []const Game) !void {
     if (path.len > 1024 or (path.len > 0 and !safeRelative(path))) return error.InvalidContent;
     if (platform.len > 0 and media.platform(platform) == null) return error.InvalidPlatform;
+    if (role.len > 0 and !eql(u8, role, "games") and !eql(u8, role, "companions")) return error.InvalidContent;
     if (path.len == 0) return;
     for (entries) |game| if (nested(path, game.name)) return;
     return error.PathNotFound;
@@ -590,9 +592,9 @@ fn normalizeContents(a: A, entries: []const Game, items: []const Content) ![]con
     if (items.len > 50) return error.TooManyContents;
     var out: std.ArrayList(Content) = .empty;
     for (items) |item| {
-        try validateContent(item.path, item.platform, entries);
+        try validateContent(item.path, item.platform, item.role, entries);
         for (out.items) |prior| if (eql(u8, prior.path, item.path)) return error.InvalidContent;
-        try out.append(a, .{ .path = item.path, .platform = item.platform });
+        try out.append(a, .{ .path = item.path, .platform = item.platform, .role = item.role });
     }
     if (out.items.len == 0) try out.append(a, .{});
     return out.items;
@@ -761,9 +763,14 @@ fn migrate(db: *c.sqlite3) !void {
     _ = c.sqlite3_finalize(pack_path);
     if (path_result == c.SQLITE_DONE and c.sqlite3_exec(db, "ALTER TABLE packs ADD COLUMN path TEXT NOT NULL DEFAULT ''", null, null, null) != c.SQLITE_OK) return error.Database;
     if (path_result != c.SQLITE_ROW and path_result != c.SQLITE_DONE) return error.Database;
-    if (c.sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS pack_contents(hash TEXT NOT NULL,path TEXT NOT NULL DEFAULT '',platform TEXT NOT NULL DEFAULT '',PRIMARY KEY(hash,path));" ++
+    if (c.sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS pack_contents(hash TEXT NOT NULL,path TEXT NOT NULL DEFAULT '',platform TEXT NOT NULL DEFAULT '',role TEXT NOT NULL DEFAULT '',PRIMARY KEY(hash,path));" ++
         "INSERT OR IGNORE INTO pack_contents(hash,path,platform) SELECT hash,path,platform FROM packs WHERE (path<>'' OR platform<>'') AND hash NOT IN (SELECT hash FROM pack_contents);" ++
         "UPDATE packs SET path='', platform='';", null, null, null) != c.SQLITE_OK) return error.Database;
+    const content_role = try statement(db, "SELECT 1 FROM pragma_table_info('pack_contents') WHERE name='role'");
+    const content_role_result = c.sqlite3_step(content_role);
+    _ = c.sqlite3_finalize(content_role);
+    if (content_role_result == c.SQLITE_DONE and c.sqlite3_exec(db, "ALTER TABLE pack_contents ADD COLUMN role TEXT NOT NULL DEFAULT ''", null, null, null) != c.SQLITE_OK) return error.Database;
+    if (content_role_result != c.SQLITE_ROW and content_role_result != c.SQLITE_DONE) return error.Database;
     const s = try statement(db, "SELECT 1 FROM pragma_table_info('jobs') WHERE name='destination'");
     const result = c.sqlite3_step(s);
     _ = c.sqlite3_finalize(s);
@@ -897,6 +904,42 @@ fn contentFor(pack: Pack, name: []const u8) Content {
     if (best_len > 0) return best;
     for (pack.contents) |content| if (content.path.len == 0) return content;
     return .{};
+}
+
+fn contentRole(pack: Pack, content: Content) []const u8 {
+    return if (content.role.len > 0) content.role else pack.role;
+}
+
+fn pathRole(pack: Pack, name: []const u8) []const u8 {
+    return contentRole(pack, contentFor(pack, name));
+}
+
+fn derivedRole(pack: Pack, contents: []const Content) []const u8 {
+    var explicit = false;
+    for (contents) |content| {
+        if (content.role.len == 0) continue;
+        explicit = true;
+        if (!eql(u8, content.role, "companions")) return "games";
+    }
+    return if (explicit) "companions" else pack.role;
+}
+
+fn companionFiles(a: A, pack: Pack, entries: []const Game) ![]const Game {
+    if (!eql(u8, pack.role, "companions")) {
+        var seen = std.AutoHashMap(u32, void).init(a);
+        var out: std.ArrayList(Game) = .empty;
+        for (pack.contents) |content| {
+            if (!eql(u8, contentRole(pack, content), "companions")) continue;
+            for (entries) |game| {
+                if (content.path.len > 0 and !nested(content.path, game.name)) continue;
+                if (seen.contains(game.index)) continue;
+                try seen.put(game.index, {});
+                try out.append(a, game);
+            }
+        }
+        return out.items;
+    }
+    return packFiles(a, pack, entries);
 }
 
 fn packPlatform(a: A, pack: Pack, name: []const u8) ![]const u8 {
@@ -1837,6 +1880,7 @@ fn importDownloaded(a: A, pack: Pack) !usize {
         if (game.progress < 1) continue;
         const kind = media.fileKind(a, game.name) catch continue;
         if (!eql(u8, kind, "base")) continue;
+        if (!eql(u8, pathRole(pack, game.name), "games")) continue;
         const platform = packPlatform(a, pack, game.name) catch "";
         if (media.platform(platform) == null or !supported(game, platform)) continue;
         const key = try std.fmt.allocPrint(a, "{d}", .{game.index});
@@ -1875,6 +1919,7 @@ fn collectCompanions(
         if (eql(u8, kind, "base")) continue;
         if (!(media.companionOf(a, base.name, candidate.name) catch false)) continue;
         if (!supported(candidate, base_platform)) continue;
+        if (!eql(u8, pathRole(base_pack, candidate.name), "companions")) continue;
         const candidate_platform = packPlatform(a, base_pack, candidate.name) catch "";
         if (candidate_platform.len > 0 and !eql(u8, candidate_platform, base_platform)) continue;
         if (eql(u8, kind, "update")) {
@@ -1888,13 +1933,14 @@ fn collectCompanions(
         try picks.append(a, .{ .hash = base_hash, .game = candidate, .platform = base_platform });
     }
     for (packs) |other| {
-        if (!eql(u8, other.role, "companions") or other.pending or eql(u8, other.hash, base_hash)) continue;
+        if (other.pending or eql(u8, other.hash, base_hash)) continue;
         const entries = catalog.get(other.hash) orelse blk: {
             const list = files(a, other.hash) catch continue;
-            const list_scoped = packFiles(a, other, list) catch list;
+            const list_scoped = companionFiles(a, other, list) catch list;
             try catalog.put(other.hash, list_scoped);
             break :blk list_scoped;
         };
+        if (entries.len == 0) continue;
         for (entries) |candidate| {
             if (installed_title.len > 0) {
                 const candidate_title = bracketTitleId(candidate.name);
@@ -1958,6 +2004,7 @@ fn scanUpdates(a: A, pack: Pack) !ScanResult {
     for (scoped) |base| {
         const base_kind = media.fileKind(a, base.name) catch continue;
         if (!eql(u8, base_kind, "base") or base.progress < 1) continue;
+        if (!eql(u8, pathRole(pack, base.name), "games")) continue;
         const base_platform = packPlatform(a, pack, base.name) catch "";
         if (media.platform(base_platform) == null) continue;
         checked += 1;
@@ -2242,9 +2289,10 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         pack.contents = contents;
         pack.path = contents[0].path;
         pack.platform = contents[0].platform;
+        pack.role = derivedRole(pack, contents);
         savePack(pack) catch return fail(a, conn, 500, "Não consegui salvar o conteúdo do pack.");
         pack = refine(a, pack) catch pack;
-        return sendJson(a, conn, 200, .{ .ok = true, .name = packLabel(body.hash, pack.name), .contents = pack.contents });
+        return sendJson(a, conn, 200, .{ .ok = true, .name = packLabel(body.hash, pack.name), .role = pack.role, .contents = pack.contents });
     }
     if (post and eql(u8, path, "/api/packs/path")) {
         const Request = struct { hash: []const u8 = "", path: []const u8 = "" };
@@ -2254,7 +2302,8 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         var pack = (packFor(a, body.hash) catch return fail(a, conn, 500, "Banco de packs indisponível.")) orelse return fail(a, conn, 404, "Pack não configurado.");
         const entries = files(a, body.hash) catch return fail(a, conn, 502, "Não consegui listar o pack no qBittorrent.");
         const platform = if (pack.contents.len > 0) pack.contents[0].platform else "";
-        const contents = normalizeContents(a, entries, &.{.{ .path = body.path, .platform = platform }}) catch |err| switch (err) {
+        const role = if (pack.contents.len > 0) pack.contents[0].role else "";
+        const contents = normalizeContents(a, entries, &.{.{ .path = body.path, .platform = platform, .role = role }}) catch |err| switch (err) {
             error.PathNotFound => return fail(a, conn, 400, "Pasta não encontrada no torrent."),
             error.InvalidPlatform => return fail(a, conn, 400, "Console inválido."),
             else => return fail(a, conn, 400, "Pasta inválida."),
@@ -2262,9 +2311,10 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         pack.contents = contents;
         pack.path = contents[0].path;
         pack.platform = contents[0].platform;
+        pack.role = derivedRole(pack, contents);
         savePack(pack) catch return fail(a, conn, 500, "Não consegui salvar o conteúdo do pack.");
         pack = refine(a, pack) catch pack;
-        return sendJson(a, conn, 200, .{ .ok = true, .path = body.path, .contents = pack.contents });
+        return sendJson(a, conn, 200, .{ .ok = true, .path = body.path, .role = pack.role, .contents = pack.contents });
     }
     if (post and eql(u8, path, "/api/packs/platform")) {
         const Request = struct { hash: []const u8 = "", platform: []const u8 = "" };
@@ -2291,9 +2341,12 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         if (!eql(u8, body.role, "games") and !eql(u8, body.role, "companions")) return fail(a, conn, 400, "Papel inválido.");
         for (cfg.packs) |configured_pack| if (eql(u8, configured_pack.hash, body.hash)) return fail(a, conn, 409, "Pack definido em RELAY_PACKS; o papel vem da configuração.");
         var pack = (packFor(a, body.hash) catch return fail(a, conn, 500, "Banco de packs indisponível.")) orelse return fail(a, conn, 404, "Pack não configurado.");
+        const contents = a.dupe(Content, pack.contents) catch return c.MHD_NO;
+        for (contents) |*content| content.role = body.role;
+        pack.contents = contents;
         pack.role = body.role;
         savePack(pack) catch return fail(a, conn, 500, "Não consegui salvar o papel do pack.");
-        return sendJson(a, conn, 200, .{ .ok = true, .role = body.role });
+        return sendJson(a, conn, 200, .{ .ok = true, .role = body.role, .contents = pack.contents });
     }
     if (post and eql(u8, path, "/api/packs/import")) {
         const Request = struct { hash: []const u8 = "" };
@@ -2476,6 +2529,7 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
             if (view.platform.len == 0) {
                 if (!supported(game, "")) continue;
             } else if (!supported(game, view.platform)) continue;
+            if (eql(u8, pack.role, "games") and !eql(u8, pathRole(identified, game.name), "games")) continue;
             if (eql(u8, pack.role, "games") and !eql(u8, media.fileKind(a, game.name) catch "", "base")) continue;
             const complete = game.priority > 0 and game.progress >= 1;
             if (complete) {
@@ -2527,7 +2581,7 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
             if (media.platform(selected_platform) == null) return fail(a, conn, 400, "Escolha o console para cada jogo.");
             if (!supported(game, selected_platform)) return fail(a, conn, 400, "Formato incompatível com o console.");
             const file_kind = media.fileKind(a, game.name) catch return c.MHD_NO;
-            const is_companion = companion_pack or !eql(u8, file_kind, "base");
+            const is_companion = companion_pack or !eql(u8, file_kind, "base") or !eql(u8, pathRole(pack, game.name), "games");
             if (is_companion and updates_target == null and cfg.saves.len == 0) return fail(a, conn, 400, "Configure UPDATES_DIR ou BATOCERA_SAVES_DIR para importar updates/DLC.");
             const spec = JobSpec{ .hash = batch.pack, .game = game, .platform = selected_platform, .destination = if (is_companion) "updates" else destination.id };
             _ = addSpec(a, &specs, &seen, spec.hash, spec.game, spec.platform, spec.destination) catch return c.MHD_NO;

@@ -84,14 +84,14 @@
 <p id="paths" class="meta"></p>
 </div>
 <div class="contents-panel">
-<label class="contents-label">Pastas e consoles do pack</label>
+<label class="contents-label">Pastas, consoles e papel no pack</label>
 <div id="content-list" class="content-list" role="list" aria-label="Pastas do pack"></div>
 <div class="pack-content-row">
 <label>Adicionar pasta<input id="pack-path" list="pack-paths" placeholder="Pasta do torrent (vazio = raiz)"><datalist id="pack-paths"></datalist></label>
 <button id="choose-folder" type="button">Escolher pastas</button>
 <button id="apply-path" type="button">Adicionar</button>
 </div>
-<p class="meta">O mesmo torrent pode alimentar várias pastas, cada uma com o seu console. Os jogos de todas aparecem juntos na lista.</p>
+<p class="meta">O mesmo torrent pode alimentar várias pastas: um console, outro console, ou updates/DLC. Cada pasta tem o seu próprio console e papel.</p>
 </div>
 </div>
 </details>
@@ -174,6 +174,20 @@
 <p id="folder-status" class="meta" role="status"></p>
 <div class="dialog-actions"><button id="folder-root" type="button">Raiz do torrent</button><button id="folder-cancel" type="button">Cancelar</button><button id="folder-apply" type="button" class="primary">Usar pastas</button></div>
 </div>
+</dialog>
+
+<dialog id="setup-dialog" aria-labelledby="setup-title">
+<form id="setup-form" class="dialog-body">
+<h2 id="setup-title">Configurar pack</h2>
+<p class="meta">Diga o que cada pasta deste torrent é. Você pode usar o mesmo torrent em vários consoles e também para updates/DLC.</p>
+<label>Nome do pack<input id="setup-name" type="text" maxlength="80"></label>
+<div id="setup-contents" class="content-list" role="list" aria-label="Pastas do pack"></div>
+<div class="pack-content-row">
+<button id="setup-add-folder" type="button">Adicionar pasta</button>
+<span id="setup-status" class="meta" role="status"></span>
+</div>
+<div class="dialog-actions"><button id="setup-skip" type="button">Agora não</button><button type="submit" class="primary">Salvar</button></div>
+</form>
 </dialog>
 
 <dialog id="queue-report-dialog" aria-labelledby="queue-report-title">

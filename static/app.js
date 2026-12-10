@@ -7,7 +7,8 @@ const ignored = new Set();
 const synced = new Set();
 let offset = 0, nextOffset = null, searchId = 0, metadataTimer, nameTimer;
 let search = {pack:'', term:'', status:'', region:''};
-let options, loadedGames = [], savePath = '', activeJobs = new Map(), packRoles = new Map(), packContents = new Map(), packConfigured = new Map(), folderCache = new Set(), folderLists = new Map(), folderSelection = new Set();
+let options, loadedGames = [], savePath = '', activeJobs = new Map(), packRoles = new Map(), packContents = new Map(), packNames = new Map(), packConfigured = new Map(), folderCache = new Set(), folderLists = new Map(), folderSelection = new Set();
+let folderTarget = '', folderCallback = null;
 const bytes = value => new Intl.NumberFormat('pt-BR', {maximumFractionDigits:2})
   .format(value / (value < 1024 ** 3 ? 1024 ** 2 : 1024 ** 3)) + (value < 1024 ** 3 ? ' MiB' : ' GiB');
 const percent = value => new Intl.NumberFormat('pt-BR', {style:'percent', maximumFractionDigits:1}).format(value);
@@ -305,6 +306,43 @@ function showQueueReport(result) {
   $('queue-report-summary').textContent = `${result.count} jogo(s) enviado(s) · ${total} update/DLC adicionado(s)${total ? '' : ' (nenhum encontrado)'}.`;
   $('queue-report-dialog').showModal();
 }
+function contentRoleOf(hash, content) {
+  return content.role || packRoles.get(hash) || 'games';
+}
+function normalizedContents(hash, contents) {
+  return contents.map(content => ({path: content.path || '', platform: content.platform || '', role: contentRoleOf(hash, content)}));
+}
+function renderContentRows(container, hash, contents, handlers) {
+  const configured = !!handlers.configured;
+  for (const [index, content] of contents.entries()) {
+    const item = element('div','','content-item');
+    const path = element('button', content.path || 'Raiz do torrent', 'content-path');
+    path.type = 'button';
+    path.title = 'Alterar as pastas usadas por este pack';
+    path.disabled = configured;
+    path.addEventListener('click', handlers.paths);
+    const consoleSelect = element('select','','content-console');
+    consoleSelect.setAttribute('aria-label','Console de ' + (content.path || 'raiz do torrent'));
+    consoleSelect.add(new Option('Automático',''));
+    for (const platform of options.platforms) consoleSelect.add(new Option(platform.name,platform.id));
+    consoleSelect.value = content.platform || '';
+    consoleSelect.disabled = configured;
+    consoleSelect.addEventListener('change', () => handlers.update(index, {platform: consoleSelect.value}));
+    const roleSelect = element('select','','content-role');
+    roleSelect.setAttribute('aria-label','Papel de ' + (content.path || 'raiz do torrent'));
+    roleSelect.add(new Option('Jogos','games'));
+    roleSelect.add(new Option('Updates/DLC','companions'));
+    roleSelect.value = contentRoleOf(hash, content);
+    roleSelect.disabled = configured;
+    roleSelect.addEventListener('change', () => handlers.update(index, {role: roleSelect.value}));
+    const remove = element('button','Remover','danger');
+    remove.disabled = configured;
+    remove.title = 'Parar de usar esta pasta neste pack';
+    remove.addEventListener('click', () => handlers.remove(index));
+    item.append(path, consoleSelect, roleSelect, remove);
+    container.append(item);
+  }
+}
 function updateRoleButton() {
   const hash = $('pack').value;
   const all = hash === ALL;
@@ -334,43 +372,41 @@ function renderContents(hash) {
   }
   const contents = packContents.get(hash) || [];
   const configured = !!packConfigured.get(hash);
-  for (const [i, content] of contents.entries()) {
-    const item = element('div','','content-item');
-    const label = element('code', content.path || 'Raiz do torrent');
-    label.title = content.path || 'Raiz do torrent';
-    const consoleSelect = element('select','content-console');
-    consoleSelect.setAttribute('aria-label','Console de ' + (content.path || 'raiz do torrent'));
-    consoleSelect.add(new Option('Automático',''));
-    for (const platform of options.platforms) consoleSelect.add(new Option(platform.name,platform.id));
-    consoleSelect.value = content.platform || '';
-    consoleSelect.disabled = configured;
-    consoleSelect.addEventListener('change', () => {
-      const next = contents.map((entry, j) => j === i ? {path:entry.path, platform:consoleSelect.value} : {path:entry.path, platform:entry.platform || ''});
+  renderContentRows(list, hash, contents, {
+    configured,
+    paths: () => openPackFolders(hash),
+    update: (index, patch) => {
+      const next = contents.map((entry, i) => i === index ? {...entry, ...patch} : entry);
       updateContents(hash, next);
-    });
-    const remove = element('button','Remover','danger');
-    remove.disabled = configured;
-    remove.title = 'Parar de usar esta pasta neste pack';
-    remove.addEventListener('click', () => {
-      const next = contents.filter((_, j) => j !== i).map(entry => ({path:entry.path, platform:entry.platform || ''}));
-      updateContents(hash, next);
-    });
-    item.append(label, consoleSelect, remove);
-    list.append(item);
-  }
+    },
+    remove: index => updateContents(hash, contents.filter((_, i) => i !== index)),
+  });
+  if (!contents.length) list.append(element('p','Nenhuma pasta; o pack usa a raiz do torrent como jogos.','meta'));
 }
 async function updateContents(hash, contents) {
+  const normalized = normalizedContents(hash, contents);
   try {
-    const result = await api('/api/packs/contents',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':'application/json'},body:JSON.stringify({hash,contents})});
-    packContents.set(hash, result.contents || contents);
+    const result = await api('/api/packs/contents',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':'application/json'},body:JSON.stringify({hash,contents:normalized})});
+    packContents.set(hash, result.contents || normalized);
+    if (result.role) packRoles.set(hash, result.role);
     folderCache.delete(hash);
     renderContents(hash);
     if (search.pack === hash) await list();
     $('status').textContent = 'Pastas do pack atualizadas.';
+    return true;
   } catch (error) {
     $('status').textContent = error.message;
     renderContents(hash);
+    return false;
   }
+}
+function openPackFolders(hash) {
+  if (!hash || hash === ALL || packConfigured.get(hash)) return;
+  const current = packContents.get(hash) || [];
+  openFolderDialog(hash, current.map(content => content.path), paths => {
+    const existing = new Map(current.map(content => [content.path, content]));
+    return updateContents(hash, paths.map(path => existing.get(path) || {path, platform:'', role:contentRoleOf(hash, {})}));
+  });
 }
 async function loadFolders(hash) {
   if (!hash || hash === ALL || folderCache.has(hash)) return;
@@ -379,23 +415,23 @@ async function loadFolders(hash) {
   folderLists.set(hash, folders);
   const list = $('pack-paths');
   list.replaceChildren();
-  for (const folder of folders) list.add(new Option(folder, folder));
+  for (const folder of folders) list.append(new Option(folder, folder));
   folderCache.add(hash);
 }
 
 function renderFolderList() {
-  const hash = $('pack').value;
+  const hash = folderTarget || $('pack').value;
   const all = folderLists.get(hash) || [];
   const filter = $('folder-filter').value.trim().toLowerCase();
   const matches = filter ? all.filter(folder => folder.toLowerCase().includes(filter)) : all;
   const list = $('folder-list');
   list.replaceChildren();
   const addItem = (path, label) => {
-    const item = element('button', label, 'folder-item');
+    const chosen = folderSelection.has(path);
+    const item = element('button', (chosen ? '☑ ' : '☐ ') + label, 'folder-item');
     item.type = 'button';
     item.dataset.path = path;
     item.title = path || 'Raiz do torrent';
-    const chosen = folderSelection.has(path);
     item.setAttribute('aria-selected', String(chosen));
     item.setAttribute('aria-pressed', String(chosen));
     list.append(item);
@@ -407,10 +443,11 @@ function renderFolderList() {
   $('folder-status').textContent = `${all.length} pasta(s) · ${folderSelection.size} marcada(s) · mostrando ${shown}${filter ? ' para o filtro' : ''}`;
 }
 
-async function openFolderDialog() {
-  const hash = $('pack').value;
+async function openFolderDialog(hash, selected, callback) {
   if (!hash || hash === ALL) { $('status').textContent = 'Escolha um pack antes de definir o conteúdo.'; return; }
-  folderSelection = new Set((packContents.get(hash) || []).map(content => content.path || ''));
+  folderTarget = hash;
+  folderCallback = callback;
+  folderSelection = new Set(selected || []);
   $('folder-filter').value = '';
   $('folder-status').textContent = 'Carregando pastas…';
   $('folder-list').replaceChildren();
@@ -423,26 +460,68 @@ async function openFolderDialog() {
 }
 
 async function applyFolderSelection() {
-  const hash = $('pack').value;
-  if (!hash || hash === ALL) return;
+  const callback = folderCallback;
+  if (!callback) { $('folder-dialog').close(); return; }
   $('folder-apply').disabled = true;
   try {
-    const existing = new Map((packContents.get(hash) || []).map(content => [content.path, content.platform || '']));
-    const contents = [...folderSelection].map(path => ({path, platform: existing.get(path) || ''}));
-    const result = await api('/api/packs/contents',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':'application/json'},body:JSON.stringify({hash,contents})});
-    packContents.set(hash, result.contents || contents);
-    folderCache.delete(hash);
+    const paths = [...folderSelection];
+    const result = await callback(paths);
+    if (result === false) {
+      $('folder-status').textContent = $('status').textContent;
+      return;
+    }
+    folderCallback = null;
     $('folder-dialog').close();
-    await loadPacks(hash);
-    if ($('pack').value) await list();
-    $('status').textContent = folderSelection.size ? 'Pastas do pack atualizadas.' : 'Pack voltou a usar a raiz do torrent.';
   } catch (error) { $('folder-status').textContent = error.message; }
   finally { $('folder-apply').disabled = false; }
+}
+let setupHash = '', setupName = '', setupContents = [], setupQueue = [];
+function renderSetupContents() {
+  const list = $('setup-contents');
+  list.replaceChildren();
+  renderContentRows(list, setupHash, setupContents, {
+    configured: false,
+    paths: () => openFolderDialog(setupHash, setupContents.map(content => content.path), paths => {
+      const existing = new Map(setupContents.map(content => [content.path, content]));
+      setupContents = paths.map(path => existing.get(path) || {path, platform:'', role:contentRoleOf(setupHash, {})});
+      renderSetupContents();
+    }),
+    update: (index, patch) => { setupContents[index] = {...setupContents[index], ...patch}; },
+    remove: index => { setupContents.splice(index, 1); renderSetupContents(); },
+  });
+  if (!setupContents.length) list.append(element('p','Sem pasta escolhida: o pack usa a raiz do torrent como jogos.','meta'));
+}
+async function openSetup(hash) {
+  if (!hash) return;
+  setupHash = hash;
+  setupName = packNames.get(hash) || '';
+  setupContents = (packContents.get(hash) || []).map(content => ({path: content.path || '', platform: content.platform || '', role: contentRoleOf(hash, content)}));
+  $('setup-name').value = setupName;
+  $('setup-status').textContent = '';
+  renderSetupContents();
+  $('setup-dialog').showModal();
+  try { await loadFolders(hash); } catch (error) { $('setup-status').textContent = error.message; }
+}
+function closeSetup() {
+  $('setup-dialog').close();
+  setupHash = '';
+  setupContents = [];
+  setTimeout(openNextSetup, 0);
+}
+function openNextSetup() {
+  if (setupHash || !setupQueue.length) return;
+  const hash = setupQueue.shift();
+  openSetup(hash).catch(error => { $('status').textContent = error.message; openNextSetup(); });
+}
+function queueSetups(hashes) {
+  setupQueue.push(...hashes);
+  openNextSetup();
 }
 async function loadPacks(prefer) {
   const packs = await api('/api/packs');
   packRoles = new Map(packs.map(p => [p.hash, p.role || 'games']));
-  packContents = new Map(packs.map(p => [p.hash, (p.contents || []).map(content => ({path: content.path || '', platform: content.platform || ''}))]));
+  packContents = new Map(packs.map(p => [p.hash, (p.contents || []).map(content => ({path: content.path || '', platform: content.platform || '', role: content.role || ''}))]));
+  packNames = new Map(packs.map(p => [p.hash, p.name || '']));
   packConfigured = new Map(packs.map(p => [p.hash, !!p.configured]));
   const show = $('show-companions').checked;
   let saved = '';
@@ -513,6 +592,7 @@ async function addTorrents(items) {
     await loadPacks(last.hash);
     search = {pack:last.hash,term:'',status:'',region:''};
     await list();
+    queueSetups([...new Set(added.filter(pack => !pack.configured).map(pack => pack.hash))]);
   }
   $('add-progress').hidden = true;
   addButton.disabled = false;
@@ -614,7 +694,7 @@ $('clear-selection').addEventListener('click',() => {
   renderGames(loadedGames,search);
   updateSelection();
 });
-$('choose-folder').addEventListener('click',openFolderDialog);
+$('choose-folder').addEventListener('click',() => openPackFolders($('pack').value));
 $('folder-filter').addEventListener('input',renderFolderList);
 $('folder-list').addEventListener('click',event => {
   const item = event.target.closest('.folder-item');
@@ -630,17 +710,18 @@ $('folder-root').addEventListener('click',() => {
   renderFolderList();
 });
 $('folder-cancel').addEventListener('click',() => $('folder-dialog').close());
+$('folder-dialog').addEventListener('close',() => { folderTarget = ''; folderCallback = null; });
 $('folder-apply').addEventListener('click',applyFolderSelection);
 $('apply-path').addEventListener('click',async () => {
   const hash=$('pack').value;
   if (!hash) return;
   const path=$('pack-path').value.trim();
-  const contents=(packContents.get(hash)||[]).map(content => ({path:content.path,platform:content.platform||''}));
+  const contents=(packContents.get(hash)||[]).map(content => ({path:content.path,platform:content.platform||'',role:contentRoleOf(hash,content)}));
   if (contents.some(content => content.path === path)) {
     $('status').textContent='Essa pasta já está no pack.';
     return;
   }
-  contents.push({path,platform:''});
+  contents.push({path,platform:'',role:contentRoleOf(hash,{})});
   await updateContents(hash,contents);
   $('pack-path').value='';
 });
@@ -767,6 +848,47 @@ $('send').addEventListener('click',async () => {
   renderGames(loadedGames,search);
   await refreshJobs();
 });
+$('setup-form').addEventListener('submit',async event => {
+  event.preventDefault();
+  const hash = setupHash;
+  if (!hash) return;
+  const submit = $('setup-form').querySelector('button[type=submit]');
+  submit.disabled = true;
+  $('setup-status').textContent = 'Salvando…';
+  try {
+    const name = $('setup-name').value.trim();
+    if (name !== setupName) await api('/api/packs/rename',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':'application/json'},body:JSON.stringify({hash,name})});
+    const contents = normalizedContents(hash, setupContents);
+    const result = await api('/api/packs/contents',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':'application/json'},body:JSON.stringify({hash,contents})});
+    packContents.set(hash, result.contents || contents);
+    if (result.role) packRoles.set(hash, result.role);
+    folderCache.delete(hash);
+    folderLists.delete(hash);
+    setupName = name;
+    closeSetup();
+    await loadPacks(hash);
+    if ($('pack').value) await list();
+    $('status').textContent = 'Pack configurado.';
+  } catch (error) { $('setup-status').textContent = error.message; }
+  finally { submit.disabled = false; }
+});
+$('setup-skip').addEventListener('click',closeSetup);
+$('setup-dialog').addEventListener('close',() => {
+  if (setupHash) {
+    setupHash = '';
+    setupContents = [];
+    setTimeout(openNextSetup, 0);
+  }
+});
+$('setup-add-folder').addEventListener('click',() => {
+  if (!setupHash) return;
+  openFolderDialog(setupHash, setupContents.map(content => content.path), paths => {
+    const existing = new Map(setupContents.map(content => [content.path, content]));
+    setupContents = paths.map(path => existing.get(path) || {path, platform:'', role:contentRoleOf(setupHash, {})});
+    renderSetupContents();
+  });
+});
+
 (async () => {
   try {
     try { $('show-companions').checked = localStorage.getItem('retrorelay.showCompanions') === '1'; } catch {}
