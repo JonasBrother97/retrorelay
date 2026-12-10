@@ -56,7 +56,8 @@ def main():
         slow: [dict(index=12, name="Slow/Example.zip", progress=0.5, priority=1, size=100)],
         mixed: [dict(index=60, name="Minerva_Myrient/Sony - PlayStation/Game A (USA).zip", progress=1, priority=0, size=0),
                 dict(index=61, name="Minerva_Myrient/Nintendo - Super Nintendo/Game B (USA).zip", progress=1, priority=0, size=0),
-                dict(index=62, name="Minerva_Myrient/Updates/Game A (USA) [UPD].zip", progress=0, priority=0, size=0)],
+                dict(index=62, name="Minerva_Myrient/Updates/Game A (USA) [UPD].zip", progress=0, priority=0, size=0),
+                dict(index=63, name="Minerva_Myrient/Nintendo - Wii U/Game C (USA).wua", progress=1, priority=0, size=0)],
         companion: [dict(index=20, name="pack/Example (USA) [UPD].zip", progress=0, priority=0, size=0),
                     dict(index=21, name="pack/Example (USA) [DLC].zip", progress=0, priority=0, size=0),
                     dict(index=22, name="pack/Other (USA) [UPD].zip", progress=0, priority=0, size=0)],
@@ -213,6 +214,10 @@ def main():
         with zipfile.ZipFile(mixed_upd, "w") as z:
             z.writestr("update.bin", b"mixed-update")
         files[mixed][2]["size"] = mixed_upd.stat().st_size
+        mixed_wiiu = root / "downloads/mixed/Minerva_Myrient/Nintendo - Wii U/Game C (USA).wua"
+        mixed_wiiu.parent.mkdir(parents=True)
+        mixed_wiiu.write_bytes(b"mixed-wiiu")
+        files[mixed][3]["size"] = mixed_wiiu.stat().st_size
         comp_path = root / "downloads/companion/pack"
         comp_path.mkdir(parents=True)
         for row, data in [(files[companion][0], b"update"), (files[companion][1], b"dlc"), (files[companion][2], b"other")]:
@@ -432,19 +437,21 @@ def main():
                 dict(path="Minerva_Myrient/Sony - PlayStation", platform="psx", role="games"),
                 dict(path="Minerva_Myrient/Nintendo - Super Nintendo", platform="snes", role="games"),
                 dict(path="Minerva_Myrient/Updates", platform="psx", role="companions"),
+                dict(path="Minerva_Myrient/Nintendo - Wii U", platform="wiiu", role="games"),
             ])).encode(), "application/json")
-            assert chosen["ok"] and chosen["role"] == "games" and len(chosen["contents"]) == 3
+            assert chosen["ok"] and chosen["role"] == "games" and len(chosen["contents"]) == 4
             assert next(p for p in req("/api/packs") if p["hash"] == mixed)["contents"] == chosen["contents"]
             mixed_files = req("/api/files?" + urlencode(dict(pack=mixed)))
-            assert mixed_files["total"] == 2
-            assert {g["index"]: g["platform"] for g in mixed_files["items"]} == {60: "psx", 61: "snes"}
-            mixed_batch = dict(pack=mixed, destination="batocera", items=[dict(file=60), dict(file=61)])
+            assert mixed_files["total"] == 3
+            assert {g["index"]: g["platform"] for g in mixed_files["items"]} == {60: "psx", 61: "snes", 63: "wiiu"}
+            mixed_batch = dict(pack=mixed, destination="batocera", items=[dict(file=60), dict(file=61), dict(file=63)])
             mixed_result = req("/api/jobs", json.dumps(mixed_batch).encode(), "application/json")
-            assert mixed_result["count"] == 2 and mixed_result["companions"] == 1
+            assert mixed_result["count"] == 3 and mixed_result["companions"] == 1
             assert [c["kind"] for c in next(d for d in mixed_result["details"] if d["idx"] == 60)["companions"]] == ["update"]
-            wait_for(lambda: {(j["idx"], j["state"]) for j in req("/api/jobs") if j["hash"] == mixed} == {(60, "ready"), (61, "ready"), (62, "ready")})
+            wait_for(lambda: {(j["idx"], j["state"]) for j in req("/api/jobs") if j["hash"] == mixed} == {(60, "ready"), (61, "ready"), (62, "ready"), (63, "ready")})
             assert (root / "roms/psx/Game A (USA)/track.bin").read_bytes() == b"mixed-psx"
             assert (root / "roms/snes/Game B (USA)/Game B (USA).zip").is_file()
+            assert (root / "roms/wiiu/Game C (USA)/Game C (USA).wua").read_bytes() == b"mixed-wiiu"
             with zipfile.ZipFile(root / "updates/psx/Game A (USA) [UPD].zip") as z:
                 assert z.read("update.bin") == b"mixed-update"
             assert enqueue(slow, 12)["ok"]

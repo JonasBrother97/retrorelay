@@ -18,7 +18,7 @@ pub const platforms = [_]Platform{
     .{ .id = "snes", .name = "Super Nintendo", .aliases = &.{ "super nintendo", "super famicom", "snes" }, .formats = &.{ ".sfc", ".smc", ".fig", ".swc" }, .zip = true },
     .{ .id = "nes", .name = "Nintendo Entertainment System", .aliases = &.{ "nintendo entertainment system", "nes" }, .formats = &.{ ".nes", ".unf", ".unif" }, .zip = true },
     .{ .id = "gamecube", .name = "GameCube", .aliases = &.{ "gamecube", "game cube" }, .formats = &.{ ".rvz", ".iso", ".gcm" } },
-    .{ .id = "wiiu", .name = "Wii U", .aliases = &.{ "wii u", "wiiu" }, .formats = &.{ ".wud", ".wux", ".rpx" } },
+    .{ .id = "wiiu", .name = "Wii U", .aliases = &.{ "wii u", "wiiu" }, .formats = &.{ ".wud", ".wux", ".wua", ".wup", ".rpx" } },
     .{ .id = "wii", .name = "Wii", .aliases = &.{"wii"}, .formats = &.{ ".iso", ".rvz", ".wbfs" } },
     .{ .id = "switch", .name = "Nintendo Switch", .aliases = &.{ "nintendo switch", "switch" }, .formats = &.{ ".nsp", ".xci" } },
     .{ .id = "mastersystem", .name = "Master System", .aliases = &.{ "master system", "mastersystem", "mark iii" }, .formats = &.{ ".sms", ".bin" }, .zip = true },
@@ -27,14 +27,14 @@ pub const platforms = [_]Platform{
     .{ .id = "megacd", .name = "Mega CD", .aliases = &.{ "mega cd", "sega cd", "megacd" }, .formats = &.{ ".chd", ".cue", ".iso", ".bin" } },
     .{ .id = "saturn", .name = "Saturn", .aliases = &.{"saturn"}, .formats = &.{ ".chd", ".cue", ".iso", ".bin", ".m3u" } },
     .{ .id = "dreamcast", .name = "Dreamcast", .aliases = &.{"dreamcast"}, .formats = &.{ ".chd", ".cdi", ".gdi", ".iso", ".bin", ".raw" } },
-    .{ .id = "sg1000", .name = "SG-1000", .aliases = &.{ "sg-1000", "sg1000" }, .formats = &.{ ".sg", ".bin" }, .zip = true },
+    .{ .id = "sg1000", .name = "SG-1000", .aliases = &.{ "sg 1000", "sg1000" }, .formats = &.{ ".sg", ".bin" }, .zip = true },
     .{ .id = "pico", .name = "Sega Pico", .aliases = &.{ "sega pico", "pico" }, .formats = &.{ ".md", ".bin" }, .zip = true },
     .{ .id = "gx4000", .name = "GX4000", .aliases = &.{"gx4000"}, .formats = &.{ ".cpr", ".bin" }, .zip = true },
     .{ .id = "megadrive", .name = "Mega Drive / Genesis", .aliases = &.{ "mega drive", "megadrive", "genesis" }, .formats = &.{ ".md", ".bin", ".gen", ".smd" }, .zip = true },
     .{ .id = "pcenginecd", .name = "PC Engine CD", .aliases = &.{ "pc engine cd", "turbografx cd", "pcenginecd" }, .formats = &.{ ".chd", ".cue", ".iso", ".bin" } },
     .{ .id = "pcengine", .name = "PC Engine", .aliases = &.{ "pc engine", "turbografx", "pce" }, .formats = &.{ ".pce", ".bin" }, .zip = true },
     .{ .id = "supergrafx", .name = "SuperGrafx", .aliases = &.{ "supergrafx", "super grafx" }, .formats = &.{ ".sgx", ".pce" }, .zip = true },
-    .{ .id = "pcfx", .name = "PC-FX", .aliases = &.{ "pc-fx", "pcfx" }, .formats = &.{ ".chd", ".cue", ".iso", ".bin" } },
+    .{ .id = "pcfx", .name = "PC-FX", .aliases = &.{ "pc fx", "pcfx" }, .formats = &.{ ".chd", ".cue", ".iso", ".bin" } },
     .{ .id = "neogeocd", .name = "Neo Geo CD", .aliases = &.{ "neo geo cd", "neogeo cd" }, .formats = &.{ ".chd", ".cue", ".iso", ".bin" } },
     .{ .id = "ngpc", .name = "Neo Geo Pocket Color", .aliases = &.{ "neo geo pocket color", "neogeo pocket color", "ngpc" }, .formats = &.{ ".ngc", ".ngp" }, .zip = true },
     .{ .id = "ngp", .name = "Neo Geo Pocket", .aliases = &.{ "neo geo pocket", "neogeo pocket", "ngp" }, .formats = &.{ ".ngp", ".ngc" }, .zip = true },
@@ -47,7 +47,7 @@ pub const platforms = [_]Platform{
     .{ .id = "jaguarcd", .name = "Jaguar CD", .aliases = &.{"jaguar cd"}, .formats = &.{ ".chd", ".cue", ".iso", ".bin" } },
     .{ .id = "jaguar", .name = "Jaguar", .aliases = &.{ "jaguar", "atari jaguar" }, .formats = &.{ ".j64", ".jag", ".rom", ".abs", ".cof", ".bin", ".prg" }, .zip = true },
     .{ .id = "3do", .name = "3DO", .aliases = &.{"3do"}, .formats = &.{ ".chd", ".cue", ".iso", ".bin" } },
-    .{ .id = "cdi", .name = "CD-i", .aliases = &.{ "cd-i", "philips cd-i" }, .formats = &.{ ".chd", ".cue", ".iso", ".bin" } },
+    .{ .id = "cdi", .name = "CD-i", .aliases = &.{ "cd i", "philips cd i" }, .formats = &.{ ".chd", ".cue", ".iso", ".bin" } },
     .{ .id = "colecovision", .name = "ColecoVision", .aliases = &.{ "colecovision", "coleco vision" }, .formats = &.{ ".col", ".bin", ".rom" }, .zip = true },
     .{ .id = "intellivision", .name = "Intellivision", .aliases = &.{ "intellivision", "mattel intellivision" }, .formats = &.{ ".int", ".bin", ".rom" }, .zip = true },
     .{ .id = "videopacplus", .name = "Videopac+ G7400", .aliases = &.{ "videopac+", "videopac plus", "g7400" }, .formats = &.{ ".bin", ".rom" }, .zip = true },
@@ -64,7 +64,7 @@ pub const platforms = [_]Platform{
     .{ .id = "megaduck", .name = "Mega Duck", .aliases = &.{ "mega duck", "cougar boy", "megaduck" }, .formats = &.{".bin"}, .zip = true },
     .{ .id = "gamate", .name = "Gamate", .aliases = &.{"gamate"}, .formats = &.{".bin"}, .zip = true },
     .{ .id = "gmaster", .name = "Game Master", .aliases = &.{ "game master", "gmaster" }, .formats = &.{".bin"}, .zip = true },
-    .{ .id = "ngage", .name = "N-Gage", .aliases = &.{ "n-gage", "ngage" }, .formats = &.{ ".n-gage", ".sis", ".sisx" } },
+    .{ .id = "ngage", .name = "N-Gage", .aliases = &.{ "n gage", "ngage" }, .formats = &.{ ".n-gage", ".sis", ".sisx" } },
     .{ .id = "gp32", .name = "GP32", .aliases = &.{"gp32"}, .formats = &.{ ".smc", ".bin" } },
     .{ .id = "arduboy", .name = "Arduboy", .aliases = &.{"arduboy"}, .formats = &.{ ".hex", ".arduboy" }, .zip = true },
     .{ .id = "amigacd32", .name = "Amiga CD32", .aliases = &.{ "cd32", "amiga cd32" }, .formats = &.{ ".chd", ".cue", ".iso", ".bin" } },
@@ -94,7 +94,14 @@ pub fn detect(a: std.mem.Allocator, path: []const u8, pack: []const u8) ![]const
         // A more specific nested directory is stronger evidence than its parent.
         var folders = std.mem.splitBackwardsScalar(u8, input, '/');
         while (folders.next()) |folder| {
-            const lower = try std.ascii.allocLowerString(a, folder);
+            // Hyphens and underscores in folder names ("nintendo-wii-u")
+            // separate words just like spaces in the aliases ("wii u").
+            var lower_buf = try a.alloc(u8, folder.len);
+            for (folder, 0..) |ch, i| {
+                const lc = std.ascii.toLower(ch);
+                lower_buf[i] = if (lc == '-' or lc == '_') ' ' else lc;
+            }
+            const lower: []const u8 = lower_buf;
             for ([_][]const u8{ "playstation 4", "playstation 5", "ps4", "ps5" }) |other| {
                 if (hasWords(lower, other)) return "";
             }
@@ -505,6 +512,8 @@ test "Console detection prefers the most specific folder" {
     try std.testing.expectEqualStrings("nds", try detect(a, "No-Intro/Nintendo - Nintendo DS/Example.zip", ""));
     try std.testing.expectEqualStrings("3ds", try detect(a, "No-Intro/Nintendo - Nintendo 3DS/Example.zip", ""));
     try std.testing.expectEqualStrings("wiiu", try detect(a, "Redump/Nintendo - Wii U/Example.zip", ""));
+    try std.testing.expectEqualStrings("wiiu", try detect(a, "teamgt19/nintendo-wii-u-eshop-usa-full-set-wua-format-embedded-dlc-updates/Game (USA).wua", ""));
+    try std.testing.expectEqualStrings("wiiu", try detect(a, "Game (USA).wua", ""));
     try std.testing.expectEqualStrings("wii", try detect(a, "Redump/Nintendo - Wii/Example.zip", ""));
     try std.testing.expectEqualStrings("pcenginecd", try detect(a, "Redump/NEC - PC Engine CD - TurboGrafx-CD/Example.zip", ""));
     try std.testing.expectEqualStrings("pcengine", try detect(a, "No-Intro/NEC - PC Engine - TurboGrafx 16/Example.zip", ""));
