@@ -79,15 +79,19 @@
 <summary>Configurações do pack</summary>
 <div class="settings-grid">
 <label class="inline"><input type="checkbox" id="show-companions"> Mostrar packs de updates/DLC</label>
-<label>Console do pack<select id="pack-console"><option value="">Automático</option></select></label>
-<div class="pack-content-row">
-<label>Conteúdo do pack<input id="pack-path" list="pack-paths" placeholder="Raiz do torrent"><datalist id="pack-paths"></datalist></label>
-<button id="choose-folder" type="button">Escolher pasta</button>
-<button id="apply-path" type="button">Aplicar</button>
-</div>
 <div class="destination">
 <label>Onde vou jogar<select id="destination"></select></label>
 <p id="paths" class="meta"></p>
+</div>
+<div class="contents-panel">
+<label class="contents-label">Pastas e consoles do pack</label>
+<div id="content-list" class="content-list" role="list" aria-label="Pastas do pack"></div>
+<div class="pack-content-row">
+<label>Adicionar pasta<input id="pack-path" list="pack-paths" placeholder="Pasta do torrent (vazio = raiz)"><datalist id="pack-paths"></datalist></label>
+<button id="choose-folder" type="button">Escolher pastas</button>
+<button id="apply-path" type="button">Adicionar</button>
+</div>
+<p class="meta">O mesmo torrent pode alimentar várias pastas, cada uma com o seu console. Os jogos de todas aparecem juntos na lista.</p>
 </div>
 </div>
 </details>
@@ -163,12 +167,12 @@
 
 <dialog id="folder-dialog" aria-labelledby="folder-title">
 <div class="dialog-body">
-<h2 id="folder-title">Conteúdo do pack</h2>
-<p class="meta">Escolha a pasta dentro do torrent. Digite para filtrar, clique para selecionar e confirme em “Usar pasta”.</p>
+<h2 id="folder-title">Pastas do pack</h2>
+<p class="meta">Escolha uma ou mais pastas dentro do torrent. Digite para filtrar, clique para marcar e confirme em “Usar pastas”.</p>
 <label>Filtrar<input id="folder-filter" type="search" placeholder="Digite parte do caminho" autocomplete="off"></label>
 <div id="folder-list" class="folder-list" role="listbox" aria-label="Pastas do torrent"></div>
 <p id="folder-status" class="meta" role="status"></p>
-<div class="dialog-actions"><button id="folder-root" type="button">Raiz do torrent</button><button id="folder-cancel" type="button">Cancelar</button><button id="folder-apply" type="button" class="primary">Usar pasta</button></div>
+<div class="dialog-actions"><button id="folder-root" type="button">Raiz do torrent</button><button id="folder-cancel" type="button">Cancelar</button><button id="folder-apply" type="button" class="primary">Usar pastas</button></div>
 </div>
 </dialog>
 
