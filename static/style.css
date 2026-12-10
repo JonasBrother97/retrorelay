@@ -282,10 +282,10 @@ button:disabled { opacity: .45; cursor: not-allowed; }
   border-radius: 8px;
   background: #141820;
 }
-.content-item { flex-wrap: wrap; }
+.content-item { flex-wrap: nowrap; }
 .content-item code, .content-item .content-path {
-  flex: 1;
-  min-width: 160px;
+  flex: 1 1 340px;
+  min-width: 240px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -302,9 +302,9 @@ button:disabled { opacity: .45; cursor: not-allowed; }
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 .content-item .content-path:hover:not(:disabled) { border-color: var(--line); background: #1b2029; }
-.content-item select { max-width: 190px; }
-.content-item select.content-role { max-width: 150px; }
-.content-item button { min-height: 30px; padding: 4px 10px; font-size: .78rem; }
+.content-item select.content-console { flex: 0 0 220px; width: 220px; max-width: none; }
+.content-item select.content-role { flex: 0 0 160px; width: 160px; max-width: none; }
+.content-item button { flex: none; min-height: 30px; padding: 4px 10px; font-size: .78rem; }
 .destination { display: grid; gap: 6px; }
 .destination select { min-width: 165px; }
 #paths { margin: 0; white-space: pre-line; }
@@ -404,7 +404,9 @@ dialog {
 }
 dialog::backdrop { background: rgba(0, 0, 0, .66); }
 dialog h2 { margin: 0 0 4px; font-size: 1.2rem; }
-#folder-dialog { max-width: 780px; }
+#folder-dialog { width: min(1040px, calc(100vw - 24px)); max-width: 1040px; }
+#setup-dialog { width: min(1180px, calc(100vw - 24px)); max-width: 1180px; max-height: calc(100vh - 32px); overflow-y: auto; }
+#queue-report-dialog { width: min(760px, calc(100vw - 24px)); max-width: 760px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 #rename-form, #remove-form { display: grid; grid-template-columns: 1fr; gap: 14px; }
 #rename-status, #remove-status { min-height: 1em; margin: 0; color: var(--danger); }
@@ -419,8 +421,9 @@ dialog h2 { margin: 0 0 4px; font-size: 1.2rem; }
 .remove-check { display: flex; gap: 10px; align-items: flex-start; color: inherit; font-size: .9rem; }
 .remove-check input { width: 18px; min-height: 18px; margin-top: 2px; accent-color: var(--accent); }
 .folder-list {
-  max-height: 46vh;
-  overflow: auto;
+  max-height: 58vh;
+  overflow-x: hidden;
+  overflow-y: auto;
   margin: 8px 0;
   padding: 4px;
   border: 1px solid var(--line);
@@ -438,9 +441,8 @@ dialog h2 { margin: 0 0 4px; font-size: 1.2rem; }
   text-align: left;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: .78rem;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .folder-item:hover:not(:disabled) { background: #232a35; border-color: transparent; }
 .folder-item[aria-selected="true"] { background: var(--accent); color: #201913; font-weight: 600; }
@@ -477,6 +479,9 @@ progress { width: 100%; height: 8px; accent-color: var(--accent); }
   .more-actions { margin-left: 0; }
   .more-menu { right: auto; left: 0; }
   .selection-bar { bottom: 8px; }
+  .content-item { flex-wrap: wrap; }
+  .content-item code, .content-item .content-path { flex: 1 1 100%; min-width: 0; }
+  .content-item select.content-console, .content-item select.content-role { flex: 1 1 150px; width: auto; }
 }
 
 @media (max-width: 520px) {
