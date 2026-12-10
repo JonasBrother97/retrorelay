@@ -451,13 +451,13 @@ async function loadPacks(prefer) {
   $('pack').replaceChildren(new Option('Todos os packs', ALL));
   let waiting = false;
   for (const pack of packs) {
-    if (pack.role === 'companions' && !show) continue;
+    if (pack.role === 'companions' && !show && pack.hash !== active) continue;
     if (!pack.name) waiting = true;
     const contents = packContents.get(pack.hash) || [];
     const suffix = pack.role === 'companions' ? ' · updates/DLC' : (contents.length > 1 ? ` · ${contents.length} pastas` : '');
     $('pack').add(new Option((pack.name || 'Preparando nome…') + suffix,pack.hash));
   }
-  if (active === ALL || packs.some(p => p.hash === active && (p.role !== 'companions' || show))) $('pack').value = active;
+  if (active === ALL || [...$('pack').options].some(option => option.value === active)) $('pack').value = active;
   else if ($('pack').options.length > 1) $('pack').selectedIndex = 1;
   if (packs.length === 0) $('add-panel').open = true;
   try { localStorage.setItem('retrorelay.pack', $('pack').value || ''); } catch {}
@@ -502,6 +502,14 @@ async function addTorrents(items) {
       await new Promise(done => setTimeout(done, 2000));
     }
     const last = added[added.length-1];
+    if (added.some(pack => pack.role === 'companions') && !$('show-companions').checked) {
+      $('show-companions').checked = true;
+      try { localStorage.setItem('retrorelay.showCompanions', '1'); } catch {}
+    }
+    for (const pack of added) {
+      folderCache.delete(pack.hash);
+      folderLists.delete(pack.hash);
+    }
     await loadPacks(last.hash);
     search = {pack:last.hash,term:'',status:'',region:''};
     await list();
