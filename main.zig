@@ -584,7 +584,7 @@ fn validateContent(path: []const u8, platform: []const u8, role: []const u8, ent
     if (platform.len > 0 and media.platform(platform) == null) return error.InvalidPlatform;
     if (role.len > 0 and !eql(u8, role, "games") and !eql(u8, role, "companions")) return error.InvalidContent;
     if (path.len == 0) return;
-    for (entries) |game| if (nested(path, game.name)) return;
+    for (entries) |game| if (directChild(path, game.name)) return;
     return error.PathNotFound;
 }
 
@@ -867,10 +867,17 @@ fn commonFolder(entries: []const Game) ?[]const u8 {
     return if (trimmed.len == 0) null else trimmed;
 }
 
+// A file belongs to a chosen folder only when it sits directly in it. Files
+// in subfolders are left out unless that subfolder is chosen as well. The
+// empty path is the torrent root and keeps every file.
+fn directChild(root: []const u8, path: []const u8) bool {
+    return nested(root, path) and std.mem.indexOfScalar(u8, path[root.len + 1 ..], '/') == null;
+}
+
 fn scopedFiles(a: A, entries: []const Game, prefix: []const u8) ![]const Game {
     if (prefix.len == 0) return entries;
     var out: std.ArrayList(Game) = .empty;
-    for (entries) |game| if (nested(prefix, game.name)) try out.append(a, game);
+    for (entries) |game| if (directChild(prefix, game.name)) try out.append(a, game);
     return out.items;
 }
 
@@ -882,7 +889,7 @@ fn packFiles(a: A, pack: Pack, entries: []const Game) ![]const Game {
     var out: std.ArrayList(Game) = .empty;
     for (pack.contents) |content| {
         for (entries) |game| {
-            if (content.path.len > 0 and !nested(content.path, game.name)) continue;
+            if (content.path.len > 0 and !directChild(content.path, game.name)) continue;
             if (seen.contains(game.index)) continue;
             try seen.put(game.index, {});
             try out.append(a, game);
@@ -896,7 +903,7 @@ fn contentFor(pack: Pack, name: []const u8) Content {
     var best_len: usize = 0;
     for (pack.contents) |content| {
         if (content.path.len == 0) continue;
-        if (nested(content.path, name) and content.path.len > best_len) {
+        if (directChild(content.path, name) and content.path.len > best_len) {
             best = content;
             best_len = content.path.len;
         }
@@ -931,7 +938,7 @@ fn companionFiles(a: A, pack: Pack, entries: []const Game) ![]const Game {
         for (pack.contents) |content| {
             if (!eql(u8, contentRole(pack, content), "companions")) continue;
             for (entries) |game| {
-                if (content.path.len > 0 and !nested(content.path, game.name)) continue;
+                if (content.path.len > 0 and !directChild(content.path, game.name)) continue;
                 if (seen.contains(game.index)) continue;
                 try seen.put(game.index, {});
                 try out.append(a, game);
@@ -2229,11 +2236,10 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
             const entries = files(a, hash) catch return fail(a, conn, 502, "Não consegui listar o pack no qBittorrent.");
             var set = std.StringHashMap(void).init(a);
             for (entries) |game| {
-                var dir = std.fs.path.dirname(game.name) orelse continue;
-                while (dir.len > 0) {
-                    set.put(dir, {}) catch return c.MHD_NO;
-                    dir = std.fs.path.dirname(dir) orelse break;
-                }
+                // Only folders holding files directly can be chosen; a folder
+                // with nothing but subfolders would list no files.
+                const dir = std.fs.path.dirname(game.name) orelse continue;
+                set.put(dir, {}) catch return c.MHD_NO;
             }
             var list: std.ArrayList([]const u8) = .empty;
             var it = set.keyIterator();

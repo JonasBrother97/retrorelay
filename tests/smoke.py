@@ -57,7 +57,8 @@ def main():
         mixed: [dict(index=60, name="Minerva_Myrient/Sony - PlayStation/Game A (USA).zip", progress=1, priority=0, size=0),
                 dict(index=61, name="Minerva_Myrient/Nintendo - Super Nintendo/Game B (USA).zip", progress=1, priority=0, size=0),
                 dict(index=62, name="Minerva_Myrient/Updates/Game A (USA) [UPD].zip", progress=0, priority=0, size=0),
-                dict(index=63, name="Minerva_Myrient/Nintendo - Wii U/Game C (USA).wua", progress=1, priority=0, size=0)],
+                dict(index=63, name="Minerva_Myrient/Nintendo - Wii U/Game C (USA).wua", progress=1, priority=0, size=0),
+                dict(index=64, name="Minerva_Myrient/Sony - PlayStation/Subfolder/Game D (USA).zip", progress=1, priority=0, size=0)],
         companion: [dict(index=20, name="pack/Example (USA) [UPD].zip", progress=0, priority=0, size=0),
                     dict(index=21, name="pack/Example (USA) [DLC].zip", progress=0, priority=0, size=0),
                     dict(index=22, name="pack/Other (USA) [UPD].zip", progress=0, priority=0, size=0)],
@@ -433,6 +434,17 @@ def main():
                 assert exc.code == 400
             else:
                 raise AssertionError("accepted a duplicated content path")
+            try:
+                req("/api/packs/contents", json.dumps(dict(hash=mixed, contents=[dict(path="Minerva_Myrient")])).encode(), "application/json")
+            except HTTPError as exc:
+                assert exc.code == 400
+            else:
+                raise AssertionError("accepted a folder with no direct files")
+            mixed_folders = req("/api/packs/folders?pack=" + mixed)
+            assert "Minerva_Myrient/Sony - PlayStation" in mixed_folders["folders"]
+            assert "Minerva_Myrient/Sony - PlayStation/Subfolder" in mixed_folders["folders"]
+            assert "Minerva_Myrient/Updates" in mixed_folders["folders"]
+            assert "Minerva_Myrient" not in mixed_folders["folders"]
             chosen = req("/api/packs/contents", json.dumps(dict(hash=mixed, contents=[
                 dict(path="Minerva_Myrient/Sony - PlayStation", platform="psx", role="games"),
                 dict(path="Minerva_Myrient/Nintendo - Super Nintendo", platform="snes", role="games"),
@@ -444,6 +456,12 @@ def main():
             mixed_files = req("/api/files?" + urlencode(dict(pack=mixed)))
             assert mixed_files["total"] == 3
             assert {g["index"]: g["platform"] for g in mixed_files["items"]} == {60: "psx", 61: "snes", 63: "wiiu"}
+            try:
+                enqueue(mixed, 64)
+            except HTTPError as exc:
+                assert exc.code == 404
+            else:
+                raise AssertionError("queued a file from a subfolder of the chosen folder")
             mixed_batch = dict(pack=mixed, destination="batocera", items=[dict(file=60), dict(file=61), dict(file=63)])
             mixed_result = req("/api/jobs", json.dumps(mixed_batch).encode(), "application/json")
             assert mixed_result["count"] == 3 and mixed_result["companions"] == 1
@@ -454,6 +472,13 @@ def main():
             assert (root / "roms/wiiu/Game C (USA)/Game C (USA).wua").read_bytes() == b"mixed-wiiu"
             with zipfile.ZipFile(root / "updates/psx/Game A (USA) [UPD].zip") as z:
                 assert z.read("update.bin") == b"mixed-update"
+            subfolder = req("/api/packs/contents", json.dumps(dict(hash=mixed, contents=[
+                dict(path="Minerva_Myrient/Sony - PlayStation/Subfolder", platform="psx", role="games"),
+            ])).encode(), "application/json")
+            assert subfolder["ok"]
+            subfolder_files = req("/api/files?" + urlencode(dict(pack=mixed)))
+            assert subfolder_files["total"] == 1
+            assert [g["index"] for g in subfolder_files["items"]] == [64]
             assert enqueue(slow, 12)["ok"]
             wait_for(lambda: any(j["idx"] == 12 and j["state"] == "downloading" for j in req("/api/jobs")))
             active = req("/api/files?" + urlencode(dict(pack=slow,status="active")))
