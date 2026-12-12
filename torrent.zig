@@ -334,6 +334,10 @@ pub fn languageRegion(code: []const u8) ?[]const u8 {
 
 pub fn fileKind(a: std.mem.Allocator, name: []const u8) ![]const u8 {
     const lower = try std.ascii.allocLowerString(a, name);
+    // Wii U .wua dumps merge game, latest update and DLC in one file, so
+    // tags such as "(DLC) (v81)" describe the embedded content, not a
+    // separate companion file: the .wua itself is the base game.
+    if (std.mem.endsWith(u8, lower, ".wua")) return "base";
     if (std.mem.indexOf(u8, lower, "title update") != null or std.mem.indexOf(u8, lower, "[upd") != null or
         std.mem.indexOf(u8, lower, "(update") != null or std.mem.indexOf(u8, lower, "[patch") != null or
         std.mem.indexOf(u8, lower, "(patch") != null) return "update";
@@ -540,6 +544,7 @@ test "Update and DLC tags are detected" {
     try std.testing.expectEqualStrings("dlc", try fileKind(a, "Game (USA) [DLC].nsp"));
     try std.testing.expectEqualStrings("dlc", try fileKind(a, "Game (USA) (Add-on).nsp"));
     try std.testing.expectEqualStrings("base", try fileKind(a, "Game (USA).nsp"));
+    try std.testing.expectEqualStrings("base", try fileKind(a, "MARIO KART 8 (USA) (DLC) (v81).wua"));
 }
 
 test "Base titles drop metadata tags but keep subtitles" {
