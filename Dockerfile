@@ -27,8 +27,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=build /src/retrorelay /tmp/retrorelay
 RUN mkdir -p /rootfs/data \
     && chown 1000:1000 /rootfs/data \
-    && for library in $(ldd /tmp/retrorelay | awk '/=> \//{print $3} /^\//{print $1}' | sort -u); do install -D -m 0644 "$library" "/rootfs$library"; done \
-    && install -D -m 0644 /etc/ssl/certs/ca-certificates.crt /rootfs/etc/ssl/certs/ca-certificates.crt
+    && for library in $(ldd /tmp/retrorelay | awk '/=> \//{print $3} /^\//{print $1}' | sort -u); do install -D -m 0644 "$library" "/rootfs$library"; done
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /rootfs/etc/ssl/certs/ca-certificates.crt
 
 FROM gcr.io/distroless/base-debian13:nonroot@sha256:90ec1ffea069bc956aefca8e868eaf22db7126950e25fc63913c07a5c518ec75 AS runtime
 LABEL org.opencontainers.image.source="https://github.com/JonasBrother97/retrorelay"
