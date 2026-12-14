@@ -84,18 +84,30 @@ jobs:
       - uses: docker/setup-buildx-action@v3
       - name: Check Docker Hub credentials
         env:
-          USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-          TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          SECRET_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+          SECRET_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          VAR_USER: ${{ vars.DOCKERHUB_USERNAME }}
+          VAR_TOKEN: ${{ vars.DOCKERHUB_TOKEN }}
         run: |
-          if [ -z "$USERNAME" ] || [ -z "$TOKEN" ]; then
-            echo "::error::Defina os segredos DOCKERHUB_USERNAME e DOCKERHUB_TOKEN (Settings > Secrets and variables > Actions)."
+          echo "secret user: $([ -n "$SECRET_USER" ] && echo sim || echo nao), secret token: $([ -n "$SECRET_TOKEN" ] && echo sim || echo nao)"
+          echo "variable user: $([ -n "$VAR_USER" ] && echo sim || echo nao), variable token: $([ -n "$VAR_TOKEN" ] && echo sim || echo nao)"
+          USER="${SECRET_USER:-$VAR_USER}"
+          TOKEN="${SECRET_TOKEN:-$VAR_TOKEN}"
+          if [ -z "$USER" ] || [ -z "$TOKEN" ]; then
+            echo "::error::Nenhum DOCKERHUB_USERNAME/DOCKERHUB_TOKEN encontrado nos Secrets nem nas Variables deste repositorio."
             exit 1
           fi
+          if [ -z "$SECRET_TOKEN" ]; then
+            echo "::warning::O token veio de Variables. Mova para Settings > Secrets and variables > Actions > Secrets: variavel nao e mascarada nos logs."
+          fi
+          echo "::add-mask::$TOKEN"
+          echo "DOCKERHUB_USER=$USER" >> "$GITHUB_ENV"
+          echo "DOCKERHUB_TOKEN=$TOKEN" >> "$GITHUB_ENV"
       - uses: docker/login-action@v3
         with:
           registry: docker.io
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          username: ${{ env.DOCKERHUB_USER }}
+          password: ${{ env.DOCKERHUB_TOKEN }}
       - uses: docker/metadata-action@v5
         id: meta
         with:
