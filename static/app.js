@@ -267,7 +267,10 @@ async function refreshJobs() {
         const retry = element('button','Tentar de novo');
         retry.addEventListener('click',async () => {
           retry.disabled = true;
-          try { await enqueue({pack:job.hash,index:job.idx,platform:job.platform},job.destination); await refreshJobs(); }
+          try {
+            await api('/api/jobs/retry',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':'application/json'},body:JSON.stringify({hash:job.hash,idx:job.idx,destination:job.destination})});
+            await refreshJobs();
+          }
           catch (error) { $('queue-status').textContent=error.message;retry.disabled=false; }
         });
         view.append(retry);

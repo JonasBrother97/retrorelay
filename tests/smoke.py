@@ -402,6 +402,17 @@ def main():
             summary = req("/api/jobs/summary")
             assert summary["total"] >= 5 and isinstance(summary["packs"], list)
             assert all(j["state"] == "error" for j in req("/api/jobs?state=error"))
+            failures_before = len(req("/api/jobs"))
+            retried = req("/api/jobs/retry", json.dumps(dict(hash=ps2, idx=5, destination="batocera")).encode(), "application/json")
+            assert retried["ok"]
+            wait_for(lambda: next(j for j in req("/api/jobs") if j["hash"] == ps2 and j["idx"] == 5)["detail"] != "")
+            assert len(req("/api/jobs")) == failures_before
+            try:
+                req("/api/jobs/retry", json.dumps(dict(hash=ps2, idx=4, destination="batocera")).encode(), "application/json")
+            except HTTPError as exc:
+                assert exc.code == 409
+            else:
+                raise AssertionError("retried a job that is not in error")
             assert all(j["state"] == "ready" for j in req("/api/jobs?state=ready"))
             assert all(j["state"] in ("queued","downloading","preparing") for j in req("/api/jobs?state=active"))
             assert (root / "roms/ps2/Example II/Example II.iso").read_bytes() == b"fixture-iso"

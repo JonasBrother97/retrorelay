@@ -2279,7 +2279,7 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
     }
     const upload: *Upload = @ptrCast(@alignCast(context.*.?));
     if (upload_size.* != 0) {
-        const limit: usize = if (eql(u8, path, "/api/packs")) 32 * 1024 * 1024 else if (eql(u8, path, "/api/jobs") or eql(u8, path, "/api/packs/rename") or eql(u8, path, "/api/packs/remove") or eql(u8, path, "/api/packs/role") or eql(u8, path, "/api/packs/platform") or eql(u8, path, "/api/packs/path") or eql(u8, path, "/api/packs/contents") or eql(u8, path, "/api/games/remove") or eql(u8, path, "/api/packs/updates") or eql(u8, path, "/api/games/reprocess") or eql(u8, path, "/api/packs/reprocess") or eql(u8, path, "/api/packs/import") or eql(u8, path, "/api/destinations/rename")) 128 * 1024 else 0;
+        const limit: usize = if (eql(u8, path, "/api/packs")) 32 * 1024 * 1024 else if (eql(u8, path, "/api/jobs") or eql(u8, path, "/api/packs/rename") or eql(u8, path, "/api/packs/remove") or eql(u8, path, "/api/packs/role") or eql(u8, path, "/api/packs/platform") or eql(u8, path, "/api/packs/path") or eql(u8, path, "/api/packs/contents") or eql(u8, path, "/api/games/remove") or eql(u8, path, "/api/packs/updates") or eql(u8, path, "/api/games/reprocess") or eql(u8, path, "/api/packs/reprocess") or eql(u8, path, "/api/packs/import") or eql(u8, path, "/api/destinations/rename") or eql(u8, path, "/api/jobs/retry")) 128 * 1024 else 0;
         if (!post or !sameOrigin(conn) or upload_size.* > limit or upload.bytes.items.len > limit - upload_size.*) {
             upload.rejected = true;
         } else if (!upload.rejected) {
@@ -2732,6 +2732,23 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         }
         putJobs(specs.items) catch return fail(a, conn, 500, "Não consegui registrar as tarefas.");
         return sendJson(a, conn, 202, .{ .ok = true, .count = batch.items.len, .companions = companions, .details = reports.items });
+    }
+    if (post and eql(u8, path, "/api/jobs/retry")) {
+        const Retry = struct { hash: []const u8 = "", idx: i64 = -1, destination: []const u8 = "" };
+        const body = jsonParse(Retry, a, upload.bytes.items) catch return fail(a, conn, 400, "Pedido de nova tentativa inválido.");
+        if (!media.validHash(body.hash) or body.idx < 0) return fail(a, conn, 400, "Tarefa inválida.");
+        const target = if (body.destination.len == 0) "batocera" else body.destination;
+        const db = openDb() catch return fail(a, conn, 500, "Banco de tarefas indisponível.");
+        defer _ = c.sqlite3_close(db);
+        const s = statement(db, "UPDATE jobs SET state='queued',detail='' WHERE hash=? AND idx=? AND destination=? AND state='error'") catch return fail(a, conn, 500, "Banco de tarefas indisponível.");
+        bind(s, 1, body.hash);
+        _ = c.sqlite3_bind_int64(s, 2, body.idx);
+        bind(s, 3, target);
+        const stepped = c.sqlite3_step(s);
+        _ = c.sqlite3_finalize(s);
+        if (stepped != c.SQLITE_DONE) return fail(a, conn, 500, "Não consegui reagendar a tarefa.");
+        if (c.sqlite3_changes(db) == 0) return fail(a, conn, 409, "A tarefa não está em erro.");
+        return sendJson(a, conn, 202, .{ .ok = true });
     }
     return fail(a, conn, 404, "Página não encontrada.");
 }
