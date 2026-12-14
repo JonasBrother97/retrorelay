@@ -223,7 +223,7 @@ jobs:
         with:
           image-ref: retrorelay:ci
           scanners: vuln
-          pkg-types: os
+          vuln-type: os
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           exit-code: '0'

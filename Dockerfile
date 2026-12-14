@@ -27,7 +27,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=build /src/retrorelay /tmp/retrorelay
 RUN mkdir -p /rootfs/data \
     && chown 1000:1000 /rootfs/data \
-    && for library in $(ldd /tmp/retrorelay | awk '/=> \//{print $3} /^\//{print $1}' | sort -u); do real=$(readlink -f "$library"); case "$real" in /usr/*) install -D -m 0644 "$real" "/rootfs$real";; esac; done
+    && for library in $(ldd /tmp/retrorelay | awk '/=> \//{print $3} /^\//{print $1}' | sort -u); do target=$(readlink -f "$library"); dir=$(dirname "$target"); install -D -m 0644 "$target" "/rootfs$target"; ln -sfn "$(basename "$target")" "/rootfs$dir/$(basename "$library")"; done
 # Keep the package database so scanners read Debian advisories instead of
 # matching library versions against upstream, where fixes do not apply here.
 RUN install -D -m 0644 /var/lib/dpkg/status /rootfs/var/lib/dpkg/status
