@@ -48,7 +48,8 @@ def main():
               dict(index=50, name="Example III.iso", progress=1, priority=0, size=0)],
         gba: [dict(index=0, name="Example GBA.zip", progress=0, priority=1, size=0)],
         metadata: [],
-        vita: [dict(index=8,name=vita_game,progress=1,priority=1,size=0)],
+        vita: [dict(index=8,name=vita_game,progress=1,priority=1,size=0),
+               dict(index=13,name="No-Intro/Sony - PlayStation Vita (PSN) (Content)/Example Pkg (USA).zip",progress=1,priority=1,size=0)],
         psp: [dict(index=6, name="Minerva_Myrient/Redump/Sony - PlayStation Portable/Example (Europe).zip", progress=0, priority=0, size=12),
               dict(index=7, name="Minerva_Myrient/Redump/Sony - PlayStation Portable/Example II (USA).zip", progress=0, priority=0, size=13)],
         xbox360: [dict(index=10, name="Minerva_Myrient/Redump/Microsoft - Xbox 360/Example (USA).zip", progress=1, priority=0, size=14)],
@@ -150,6 +151,15 @@ def main():
             z.writestr("PCSE00005/eboot.bin", b"vita-fixture")
             z.writestr("PCSE00005/sce_sys/param.sfo", b"sfo")
         files[vita][0]["size"] = vita_path.stat().st_size
+        pkg_zip = root / "downloads/vita/No-Intro/Sony - PlayStation Vita (PSN) (Content)/Example Pkg (USA).zip"
+        pkg_zip.parent.mkdir(parents=True, exist_ok=True)
+        header = bytearray(0x100)
+        header[0:4] = b"\x7fPKG"
+        header[0x30:0x30 + 36] = b"UP9000-PCSE00077_00-EXAMPLEPKG0000000000000000"
+        with zipfile.ZipFile(pkg_zip, "w") as z:
+            z.writestr("AbCdEf.pkg", bytes(header))
+            z.writestr("work.bin", b"license")
+        files[vita][1]["size"] = pkg_zip.stat().st_size
         vita_upd_dir = root / "downloads/vita-upd/Vita"
         vita_upd_dir.mkdir(parents=True)
         patch_zip = vita_upd_dir / "Example (Europe) [PATCH] [v1.01] [NoNpDRM].zip"
@@ -375,12 +385,13 @@ def main():
             assert "PlayStation Vita" in result["pack_name"]
             assert result["items"][0]["platform"] == "psvita" and result["items"][0]["action"] == "copy"
             assert enqueue(vita, 8)["ok"]
+            assert enqueue(vita, 13)["ok"]
             assert enqueue(psp, 6)["ok"]
             assert enqueue(saturn, 11)["ok"]
 
             def completed():
                 rows = {j["idx"]:j["state"] for j in req("/api/jobs")}
-                return rows == {9:"ready",1:"ready",4:"ready",5:"error",0:"ready",8:"ready",6:"ready",11:"ready",20:"ready",21:"ready",30:"ready",31:"ready"}
+                return rows == {9:"ready",1:"ready",4:"ready",5:"error",0:"ready",8:"ready",13:"ready",6:"ready",11:"ready",20:"ready",21:"ready",30:"ready",31:"ready"}
 
             wait_for(completed)
             assert (root / "roms/psx/Example (USA)/track.bin").read_bytes() == b"disc-fixture"
@@ -404,6 +415,9 @@ def main():
             assert (root / "saves/psvita/ux0/app/PCSE00005/eboot.bin").read_bytes() == b"vita-fixture"
             assert (root / "roms/psvita/Example (Europe) [PCSE00005].psvita").read_bytes() == b"PCSE00005"
             assert not (root / "roms/psvita/Example (Europe)").exists()
+            assert (root / "saves/psvita/ux0/pkg/PCSE00077/AbCdEf.pkg").read_bytes()[:4] == b"\x7fPKG"
+            assert (root / "saves/psvita/ux0/pkg/PCSE00077/work.bin").read_bytes() == b"license"
+            assert (root / "roms/psvita/Example Pkg (USA) [PCSE00077].psvita").read_bytes() == b"PCSE00077"
             assert (root / "roms/psp/Example (Europe)/Example (Europe).iso").read_bytes() == b"psp-fixture"
             assert (root / "updates/psx/Example (USA) [UPD].zip").read_bytes() == b"update"
             assert (root / "updates/psx/Example (USA) [DLC].zip").read_bytes() == b"dlc"
@@ -421,6 +435,9 @@ def main():
             assert req("/api/games/remove", json.dumps(dict(hash=vita, idx=8)).encode(), "application/json")["ok"]
             assert not (root / "saves/psvita/ux0/app/PCSE00005").exists()
             assert not (root / "roms/psvita/Example (Europe) [PCSE00005].psvita").exists()
+            assert req("/api/games/remove", json.dumps(dict(hash=vita, idx=13)).encode(), "application/json")["ok"]
+            assert not (root / "saves/psvita/ux0/pkg/PCSE00077").exists()
+            assert not (root / "roms/psvita/Example Pkg (USA) [PCSE00077].psvita").exists()
             vit = req("/api/packs/updates", json.dumps(dict(hash=vita)).encode(), "application/json")
             assert vit["ok"] and vit["added"] == 0
             assert (root / "saves/psvita/ux0/patch/PCSE00005/sce_sys/param.sfo").read_bytes() == b"patch"

@@ -1622,6 +1622,44 @@ fn stageDir(a: A, root: []const u8, sub: []const u8, job: Job) ![:0]const u8 {
     return stage;
 }
 
+// A PSN content dump is a retail .pkg with its work.bin. The content id in
+// the package header is plain text (UP9000-PCSA00017_00-...), so the title id
+// is known without the key: the launcher can exist and the package is left in
+// ux0/pkg for the one-time install in Vita3K.
+fn pkgTitleId(a: A, dir: [:0]const u8) !?[]const u8 {
+    const names = try dirNames(a, dir);
+    for (names.items) |name| {
+        const path = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ dir, name }, 0);
+        if (isDirectory(path)) {
+            if (try pkgTitleId(a, path)) |inside| return inside;
+            continue;
+        }
+        if (!eqExt(name, ".pkg")) continue;
+        const fd = c.open(path.ptr, c.O_RDONLY | c.O_NOFOLLOW);
+        if (fd < 0) continue;
+        var header: [128]u8 = undefined;
+        const read = c.read(fd, &header, header.len);
+        _ = c.close(fd);
+        if (read < 0x40) continue;
+        if (header[0] != 0x7f or header[1] != 'P' or header[2] != 'K' or header[3] != 'G') continue;
+        if (header[0x36] != '-') continue;
+        const title = header[0x37..0x40];
+        if (!isTitleId(title)) continue;
+        return try a.dupe(u8, title);
+    }
+    return null;
+}
+
+fn writeVitaMarker(a: A, target: Destination, game: Game, title: []const u8) !void {
+    const roms = try ensureNested(a, target.root, "psvita");
+    const marker_name = try std.fmt.allocPrintSentinel(a, "{s} [{s}].psvita", .{ std.fs.path.stem(std.fs.path.basename(game.name)), title }, 0);
+    const marker = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ roms, marker_name }, 0);
+    _ = c.unlink(marker.ptr);
+    const out = try outputFile(marker);
+    defer _ = c.close(out);
+    try writeAll(out, title);
+}
+
 fn publishVitaGame(a: A, job: Job, t: Torrent, game: Game, target: Destination) !void {
     const local = try localPath(a, t, game);
     const stage = try stageDir(a, cfg.saves, "psvita", job);
@@ -1638,7 +1676,19 @@ fn publishVitaGame(a: A, job: Job, t: Torrent, game: Game, target: Destination) 
             root_title = true;
         }
     }
-    if (title.len == 0) title = (try sfoTitleId(a, stage)) orelse return error.UnsupportedLayout;
+    if (title.len == 0) title = try sfoTitleId(a, stage) orelse "";
+    if (title.len == 0) {
+        const package_title = (try pkgTitleId(a, stage)) orelse return error.UnsupportedLayout;
+        const parent = try ensureNested(a, cfg.saves, "psvita/ux0/pkg");
+        const dest = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ parent, package_title }, 0);
+        try removePath(a, dest);
+        try ensureDir(dest);
+        try moveChildren(a, stage, dest);
+        try writeVitaMarker(a, target, game, package_title);
+        const location = try std.fmt.allocPrint(a, "{s}/psvita/ux0/pkg/{s}", .{ cfg.saves_display, package_title });
+        update(job, "ready", 1, location);
+        return;
+    }
     const app = try ensureNested(a, cfg.saves, "psvita/ux0/app");
     const dest = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ app, title }, 0);
     if (root_title) {
@@ -1649,15 +1699,7 @@ fn publishVitaGame(a: A, job: Job, t: Torrent, game: Game, target: Destination) 
         try ensureDir(dest);
         try moveChildren(a, stage, dest);
     }
-    const roms = try ensureNested(a, target.root, "psvita");
-    const marker_name = try std.fmt.allocPrintSentinel(a, "{s} [{s}].psvita", .{ std.fs.path.stem(std.fs.path.basename(game.name)), title }, 0);
-    const marker = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ roms, marker_name }, 0);
-    _ = c.unlink(marker.ptr);
-    {
-        const out = try outputFile(marker);
-        defer _ = c.close(out);
-        try writeAll(out, title);
-    }
+    try writeVitaMarker(a, target, game, title);
     const location = try std.fmt.allocPrint(a, "{s}/psvita/ux0/app/{s}", .{ cfg.saves_display, title });
     update(job, "ready", 1, location);
 }
