@@ -149,6 +149,34 @@ jobs:
             sleep 1
           done
           exit 1
+      - name: Install the x86-64 user-mode emulator
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends qemu-user-static
+      - name: Exercise the image without AVX, AVX2 or AVX-512
+        shell: bash
+        env:
+          HEALTH_FILE: ${{ runner.temp }}/retrorelay-baseline-health.json
+        run: |
+          qemu=/usr/bin/qemu-x86_64-static
+          cpu=qemu64,-avx,-avx2,-avx512f
+          docker run --detach --name retrorelay-baseline --publish 127.0.0.1:8687:8686 \
+            --env QBIT_URL=http://127.0.0.1:9 --env QBIT_API_KEY=ci-smoke \
+            --volume "$RUNNER_TEMP/downloads:/downloads" \
+            --volume "$RUNNER_TEMP/roms:/roms" \
+            --mount "type=bind,source=$qemu,target=/usr/local/bin/qemu-x86_64-static,readonly" \
+            --entrypoint /usr/local/bin/qemu-x86_64-static \
+            retrorelay:ci -cpu "$cpu" /usr/local/bin/retrorelay
+          trap 'docker logs retrorelay-baseline 2>&1 | tail -10; docker rm --force retrorelay-baseline >/dev/null 2>&1' EXIT
+          for _attempt in $(seq 1 45); do
+            if curl --fail --silent --max-time 3 http://127.0.0.1:8687/health > "$HEALTH_FILE"; then
+              python3 -c 'import json,os; assert json.load(open(os.environ["HEALTH_FILE"]))["ok"] is True'
+              exit 0
+            fi
+            test "$(docker inspect --format '{{.State.Running}}' retrorelay-baseline)" = true
+            sleep 1
+          done
+          exit 1
 
   syft:
     name: Syft SBOM
