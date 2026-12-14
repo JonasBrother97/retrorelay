@@ -129,7 +129,9 @@ jobs:
             if curl --fail --silent --max-time 3 http://127.0.0.1:8686/health > "$HEALTH_FILE"; then
               python3 -c 'import json,os; assert json.load(open(os.environ["HEALTH_FILE"]))["ok"] is True'
               curl --fail --silent http://127.0.0.1:8686/ | grep --quiet 'RetroRelay'
-              test "$(docker exec retrorelay-smoke id -u)" = "1000"
+              test "$(docker inspect --format '{{.Config.User}}' retrorelay:ci)" = "1000:1000"
+              pid="$(docker inspect --format '{{.State.Pid}}' retrorelay-smoke)"
+              awk '/^Uid:/{print $2}' "/proc/$pid/status" | grep --quiet '^1000$'
               exit 0
             fi
             test "$(docker inspect --format '{{.State.Running}}' retrorelay-smoke)" = true
