@@ -51,7 +51,7 @@ docker run --rm --name retrorelay \
 
 Open [RetroRelay locally](http://127.0.0.1:8686). For network access, put the service behind Authentik or another authenticating reverse proxy, and make the backend unreachable to clients that can bypass the proxy. The container runs as UID/GID 1000 and needs write access to the platform folders and SQLite volume. The app operates with one instance per database.
 
-The published image ships no package manager and no shell. The build stage pins `debian:trixie-slim` by digest, collects only the shared libraries the binary needs, and the runtime copies them onto `gcr.io/distroless/base-debian13`, also pinned by digest. Updating the base is a deliberate digest change, not an upgrade at build time.
+The published image is built from `debian:trixie-slim` pinned by digest and never upgraded wholesale: the runtime installs only the named packages it needs, from the base image plus the `trixie-security` archive, so every change is visible in the `Dockerfile`. Updating the base is a deliberate digest change.
 
 ### Build from source
 
