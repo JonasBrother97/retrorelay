@@ -181,6 +181,7 @@ jobs:
           grype-version: v0.122.1
           severity-cutoff: high
           only-fixed: true
+          fail-build: false
           output-format: json
           output-file: grype.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -211,7 +212,7 @@ jobs:
           scanners: vuln
           severity: HIGH,CRITICAL
           ignore-unfixed: true
-          exit-code: '1'
+          exit-code: '0'
           format: json
           output: trivy.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -233,42 +234,49 @@ jobs:
         with:
           pattern: '*-report'
           merge-multiple: true
-      - name: Summarize the fixable findings
+      - name: Gate on the fixable findings
         shell: bash
         run: |
           python3 - <<'PYREPORT'
-          import json, os
+          import json, os, sys
           from pathlib import Path
 
           rows = set()
-          reports = [name for name in ("grype.json", "trivy.json") if Path(name).is_file()]
+          missing = [name for name in ("grype.json", "trivy.json") if not Path(name).is_file()]
           if Path("grype.json").is_file():
               data = json.loads(Path("grype.json").read_text())
               for match in data.get("matches", []):
                   vulnerability, package = match["vulnerability"], match["artifact"]
                   fixes = vulnerability.get("fix", {}).get("versions", [])
                   if vulnerability.get("severity", "").upper() in ("HIGH", "CRITICAL") and fixes:
-                      rows.add((vulnerability["id"], package["name"], package["version"], ", ".join(fixes)))
+                      rows.add((package["name"], vulnerability["id"], package["version"], ", ".join(fixes)))
           if Path("trivy.json").is_file():
               data = json.loads(Path("trivy.json").read_text())
               for result in data.get("Results", []):
-                  for vulnerability in result.get("Vulnerabilities", []):
+                  for vulnerability in result.get("Vulnerabilities", []) or []:
                       if vulnerability.get("Severity") in ("HIGH", "CRITICAL") and vulnerability.get("FixedVersion"):
                           rows.add((
-                              vulnerability["VulnerabilityID"],
                               vulnerability["PkgName"],
+                              vulnerability["VulnerabilityID"],
                               vulnerability["InstalledVersion"],
                               vulnerability["FixedVersion"],
                           ))
+          reports = [name for name in ("grype.json", "trivy.json") if Path(name).is_file()]
           summary = "## Runtime vulnerabilities\n\nReports: " + (", ".join(reports) or "none") + "\n\n"
           summary += "Fixable high/critical findings: " + str(len(rows)) + "\n\n"
-          if len(reports) != 2:
-              summary += "A scanner report is missing; inspect the failed scan steps.\n\n"
+          if missing:
+              summary += "Missing report(s): " + ", ".join(missing) + "\n\n"
           for row in sorted(rows):
               summary += "- " + " · ".join(str(value).replace("\n", " ") for value in row) + "\n"
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
-              out.write(summary)
+              out.write(summary + "\n")
           print(summary)
+          for package, identifier, installed, fixed in sorted(rows)[:10]:
+              print(f"::error title={identifier}::{package} {installed} -> {fixed}")
+          if missing:
+              print("::error title=Missing report::" + ", ".join(missing))
+          if rows or missing:
+              sys.exit(1)
           PYREPORT
 
   publish:
@@ -283,6 +291,7 @@ jobs:
       - syft
       - grype
       - trivy
+      - summary
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     environment: dockerhub

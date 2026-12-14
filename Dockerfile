@@ -19,7 +19,9 @@ RUN /opt/zig/zig test torrent.zig
 
 FROM debian:trixie-slim AS runtime
 LABEL org.opencontainers.image.source="https://github.com/JonasBrother97/retrorelay"
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends \
       ca-certificates libcurl4t64 libarchive13t64 libsqlite3-0 libmicrohttpd12t64 \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -o 1000 -g 1000 /data
