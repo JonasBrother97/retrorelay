@@ -6,21 +6,30 @@ name: CI
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      cold_build_cache:
+        description: Ignore the cached image build
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
+  security:
+    uses: ./.github/workflows/security.yml
+    secrets: inherit
+
   formatting:
     name: Formatting
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-zig
@@ -29,20 +38,27 @@ jobs:
   unit:
     name: Unit tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-zig
-      - run: zig test torrent.zig
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - name: Run the Zig tests in the pinned toolchain
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        with:
+          context: .
+          target: unit
+          push: false
+          cache-from: type=gha,scope=unit
+          cache-to: type=gha,scope=unit,mode=max
 
   smoke:
     name: Build and smoke tests
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - name: Install build dependencies
@@ -55,79 +71,302 @@ jobs:
       - run: make
       - run: python3 tests/smoke.py
 
-  docker:
-    name: Docker build
+  build:
+    name: Image build
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - name: Build the runtime image
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         with:
           context: .
-          push: false
+          target: runtime
           load: true
+          push: false
           tags: retrorelay:ci
+          cache-from: ${{ !inputs.cold_build_cache && 'type=gha,scope=runtime' || '' }}
+          cache-to: type=gha,scope=runtime,mode=max
+      - name: Export the built image
+        run: docker save retrorelay:ci --output "$RUNNER_TEMP/retrorelay-image.tar"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: runtime-image
+          path: ${{ runner.temp }}/retrorelay-image.tar
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+  container-smoke:
+    name: Container smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    needs: build
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: runtime-image
+          path: ${{ runner.temp }}
+      - name: Load the tested image
+        run: docker load --input "$RUNNER_TEMP/retrorelay-image.tar"
+      - name: Verify the container starts, serves and stays non-root
+        shell: bash
+        env:
+          HEALTH_FILE: ${{ runner.temp }}/retrorelay-health.json
+        run: |
+          install -d -m 0777 "$RUNNER_TEMP/downloads" "$RUNNER_TEMP/roms"
+          docker run --detach --name retrorelay-smoke --publish 127.0.0.1:8686:8686 \
+            --env QBIT_URL=http://127.0.0.1:9 --env QBIT_API_KEY=ci-smoke \
+            --volume "$RUNNER_TEMP/downloads:/downloads" \
+            --volume "$RUNNER_TEMP/roms:/roms" \
+            retrorelay:ci
+          trap 'docker logs retrorelay-smoke; docker rm --force retrorelay-smoke' EXIT
+          for _attempt in $(seq 1 30); do
+            if curl --fail --silent --max-time 3 http://127.0.0.1:8686/health > "$HEALTH_FILE"; then
+              python3 -c 'import json,os; assert json.load(open(os.environ["HEALTH_FILE"]))["ok"] is True'
+              curl --fail --silent http://127.0.0.1:8686/ | grep --quiet 'RetroRelay'
+              test "$(docker exec retrorelay-smoke id -u)" = "1000"
+              exit 0
+            fi
+            test "$(docker inspect --format '{{.State.Running}}' retrorelay-smoke)" = true
+            sleep 1
+          done
+          exit 1
+
+  syft:
+    name: Syft SBOM
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    needs: build
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: runtime-image
+          path: ${{ runner.temp }}
+      - name: Load the tested image
+        run: docker load --input "$RUNNER_TEMP/retrorelay-image.tar"
+      - name: Generate the runtime SBOM with Syft
+        uses: anchore/sbom-action@73fc65f9f613b4bb1305b6957eddd1217aa991ff
+        with:
+          image: retrorelay:ci
+          syft-version: v1.57.2
+          format: spdx-json
+          output-file: runtime.spdx.json
+          upload-release-assets: false
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: runtime-sbom
+          path: runtime.spdx.json
+          retention-days: 14
+          if-no-files-found: error
+
+  grype:
+    name: Grype
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    needs: syft
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: runtime-sbom
+      - name: Scan the runtime SBOM with Grype
+        if: ${{ !cancelled() }}
+        uses: anchore/scan-action@aba84ded01d96bc7ffd9ede169adb6b27e8bc9fb
+        with:
+          sbom: runtime.spdx.json
+          grype-version: v0.122.1
+          severity-cutoff: high
+          only-fixed: true
+          output-format: json
+          output-file: grype.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() }}
+        with:
+          name: grype-report
+          path: grype.json
+          retention-days: 14
+          if-no-files-found: error
+
+  trivy:
+    name: Trivy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    needs: build
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: runtime-image
+          path: ${{ runner.temp }}
+      - name: Load the tested image
+        run: docker load --input "$RUNNER_TEMP/retrorelay-image.tar"
+      - name: Scan the runtime with Trivy
+        if: ${{ !cancelled() }}
+        uses: aquasecurity/trivy-action@38b337fff0a2f984d5be173c99e3f633438167ec
+        with:
+          image-ref: retrorelay:ci
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+          format: json
+          output: trivy.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() }}
+        with:
+          name: trivy-report
+          path: trivy.json
+          retention-days: 14
+          if-no-files-found: error
+
+  summary:
+    name: Runtime security summary
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    needs: [grype, trivy]
+    if: ${{ !cancelled() }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: '*-report'
+          merge-multiple: true
+      - name: Summarize the fixable findings
+        shell: bash
+        run: |
+          python3 - <<'PYREPORT'
+          import json, os
+          from pathlib import Path
+
+          rows = set()
+          reports = [name for name in ("grype.json", "trivy.json") if Path(name).is_file()]
+          if Path("grype.json").is_file():
+              data = json.loads(Path("grype.json").read_text())
+              for match in data.get("matches", []):
+                  vulnerability, package = match["vulnerability"], match["artifact"]
+                  fixes = vulnerability.get("fix", {}).get("versions", [])
+                  if vulnerability.get("severity", "").upper() in ("HIGH", "CRITICAL") and fixes:
+                      rows.add((vulnerability["id"], package["name"], package["version"], ", ".join(fixes)))
+          if Path("trivy.json").is_file():
+              data = json.loads(Path("trivy.json").read_text())
+              for result in data.get("Results", []):
+                  for vulnerability in result.get("Vulnerabilities", []):
+                      if vulnerability.get("Severity") in ("HIGH", "CRITICAL") and vulnerability.get("FixedVersion"):
+                          rows.add((
+                              vulnerability["VulnerabilityID"],
+                              vulnerability["PkgName"],
+                              vulnerability["InstalledVersion"],
+                              vulnerability["FixedVersion"],
+                          ))
+          summary = "## Runtime vulnerabilities\n\nReports: " + (", ".join(reports) or "none") + "\n\n"
+          summary += "Fixable high/critical findings: " + str(len(rows)) + "\n\n"
+          if len(reports) != 2:
+              summary += "A scanner report is missing; inspect the failed scan steps.\n\n"
+          for row in sorted(rows):
+              summary += "- " + " · ".join(str(value).replace("\n", " ") for value in row) + "\n"
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+              out.write(summary)
+          print(summary)
+          PYREPORT
 
   publish:
     name: Publish image
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository_owner == 'JonasBrother97'
+    needs:
+      - security
+      - formatting
+      - unit
+      - smoke
+      - container-smoke
+      - syft
+      - grype
+      - trivy
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    needs: [formatting, unit, smoke]
+    timeout-minutes: 25
+    environment: dockerhub
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: docker/setup-buildx-action@v3
-      - name: Check Docker Hub credentials
+          fetch-depth: 0
+      - name: Verify the release belongs to trunk
         env:
+          RELEASE_COMMIT: ${{ github.sha }}
+        run: |
+          git fetch --no-tags origin main:refs/remotes/origin/main
+          git merge-base --is-ancestor "$RELEASE_COMMIT" origin/main || {
+            echo "Release tags must reference a commit integrated into main."
+            exit 1
+          }
+      - name: Check Docker Hub configuration
+        id: release
+        env:
+          TAG: ${{ github.ref_name }}
           SECRET_USER: ${{ secrets.DOCKERHUB_USERNAME }}
           SECRET_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
           VAR_USER: ${{ vars.DOCKERHUB_USERNAME }}
           VAR_TOKEN: ${{ vars.DOCKERHUB_TOKEN }}
         run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]] || { echo "Use a semantic version tag such as v0.32.6."; exit 1; }
           echo "secret user: $([ -n "$SECRET_USER" ] && echo sim || echo nao), secret token: $([ -n "$SECRET_TOKEN" ] && echo sim || echo nao)"
           echo "variable user: $([ -n "$VAR_USER" ] && echo sim || echo nao), variable token: $([ -n "$VAR_TOKEN" ] && echo sim || echo nao)"
           USER="${SECRET_USER:-$VAR_USER}"
           TOKEN="${SECRET_TOKEN:-$VAR_TOKEN}"
-          if [ -z "$USER" ] || [ -z "$TOKEN" ]; then
-            echo "::error::Nenhum DOCKERHUB_USERNAME/DOCKERHUB_TOKEN encontrado nos Secrets nem nas Variables deste repositorio."
-            exit 1
-          fi
+          test -n "$USER" || { echo "::error::Defina DOCKERHUB_USERNAME nos Secrets ou nas Variables."; exit 1; }
+          test -n "$TOKEN" || { echo "::error::Defina DOCKERHUB_TOKEN nos Secrets ou nas Variables."; exit 1; }
           if [ -z "$SECRET_TOKEN" ]; then
-            echo "::warning::O token veio de Variables. Mova para Settings > Secrets and variables > Actions > Secrets: variavel nao e mascarada nos logs."
+            echo "::warning::O token veio de Variables. Mova para Secrets: variavel nao e mascarada nos logs."
           fi
           echo "::add-mask::$TOKEN"
           echo "DOCKERHUB_USER=$USER" >> "$GITHUB_ENV"
           echo "DOCKERHUB_TOKEN=$TOKEN" >> "$GITHUB_ENV"
-      - uses: docker/login-action@v3
+          printf 'version=%s\n' "${TAG#v}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
         with:
           registry: docker.io
           username: ${{ env.DOCKERHUB_USER }}
           password: ${{ env.DOCKERHUB_TOKEN }}
-      - uses: docker/metadata-action@v5
-        id: meta
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302
+        id: metadata
         with:
-          images: docker.io/jonasbrother97/retrorelay
+          images: docker.io/${{ env.DOCKERHUB_USER }}/retrorelay
+          labels: |
+            org.opencontainers.image.version=${{ steps.release.outputs.version }}
           tags: |
             type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-      - uses: docker/build-push-action@v6
-        id: build
+            type=semver,pattern={{major}}.{{minor}},enable=${{ !contains(github.ref_name, '-') }}
+            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
+      - name: Verify the release image labels
+        env:
+          IMAGE_METADATA: ${{ steps.metadata.outputs.json }}
+        run: |
+          jq -e --arg version "${GITHUB_REF_NAME#v}" --arg revision "$GITHUB_SHA" '
+            .labels["org.opencontainers.image.version"] == $version and
+            .labels["org.opencontainers.image.revision"] == $revision
+          ' <<< "$IMAGE_METADATA"
+      - name: Publish the verified image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         with:
           context: .
-          push: true
+          target: runtime
           platforms: linux/amd64
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          push: true
+          tags: ${{ steps.metadata.outputs.tags }}
+          labels: ${{ steps.metadata.outputs.labels }}
+          cache-from: type=gha,scope=runtime
+          cache-to: type=gha,scope=runtime,mode=max
+          provenance: true
+          sbom: true
       - name: Summary
         run: |
-          echo "### Imagem publicada" >> "$GITHUB_STEP_SUMMARY"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          echo "${{ steps.meta.outputs.tags }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "digest: ${{ steps.build.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "### Imagem publicada"
+            echo
+            echo '```'
+            echo "${{ steps.metadata.outputs.tags }}"
+            echo "digest: ${{ steps.metadata.outputs.digest }}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

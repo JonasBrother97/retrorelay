@@ -1,0 +1,8 @@
+title = "retrorelay"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Smoke test fixtures use obvious placeholder keys"
+paths = ['''tests/smoke\.py''']

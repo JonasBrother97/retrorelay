@@ -1,0 +1,89 @@
+name: Source security
+'on':
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gitleaks:
+    name: Gitleaks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan the entire history (redacted)
+        run: >
+          docker run --rm -v "$PWD:/repo:ro"
+          ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+          git /repo --redact --verbose --log-opts=--all --config /repo/.gitleaks.toml
+
+  trufflehog:
+    name: TruffleHog
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan the entire history without credential verification
+        shell: bash
+        run: |
+          set +e
+          docker run --rm -v "$PWD:/repo:ro" \
+            trufflesecurity/trufflehog:3.99.9@sha256:2ec535840f860aa27f11fee20222fb790326ecd66325c96bd49d02ec6af46eca \
+            git file:///repo --no-verification --fail --json > "$RUNNER_TEMP/trufflehog.json" 2> "$RUNNER_TEMP/trufflehog.log"
+          result=$?
+          set -e
+          python3 scripts/trufflehog_gate.py "$result" < "$RUNNER_TEMP/trufflehog.json"
+          gate=$?
+          rm -f "$RUNNER_TEMP/trufflehog.json" "$RUNNER_TEMP/trufflehog.log"
+          exit "$gate"
+
+  javascript:
+    name: Interface scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@66f83c8206e0997178c8fd7bf1da9efccf5dd388
+        with:
+          node-version: '24'
+      - name: Parse the interface scripts
+        run: node --check static/app.js
+      - name: Parse the served markup
+        run: |
+          python3 - <<'PY'
+          from html.parser import HTMLParser
+          from pathlib import Path
+
+          class Page(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.ids = set()
+                  self.scripts = []
+
+              def handle_starttag(self, tag, attrs):
+                  attributes = dict(attrs)
+                  if "id" in attributes:
+                      self.ids.add(attributes["id"])
+                  if tag == "script" and attributes.get("src"):
+                      self.scripts.append(attributes["src"])
+
+          page = Page()
+          page.feed(Path("static/index.html").read_text())
+          assert page.scripts, "index.html loads no script"
+          for source in page.scripts:
+              assert Path("static" + source).is_file(), f"missing {source}"
+          required = {"pack", "games", "jobs", "destination", "show-companions"}
+          missing = required - page.ids
+          assert not missing, f"missing ids: {sorted(missing)}"
+          print(f"{len(page.ids)} ids, scripts: {page.scripts}")
+          PY

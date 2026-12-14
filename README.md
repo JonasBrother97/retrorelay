@@ -57,14 +57,21 @@ Install Zig 0.17.1, make, a C toolchain and the development packages for libcurl
 
 ## Tests
 
-CI runs the same checks on every push and pull request:
+CI runs the same checks on every push and pull request, and repeats them before a release:
 
-| Job | Command |
+| Job | What it runs |
 | --- | --- |
+| Source security | Gitleaks and TruffleHog over the whole history, `node --check` on the interface scripts and a parse of `index.html` |
 | Formatting | `zig fmt --check main.zig torrent.zig` |
-| Unit tests | `zig test torrent.zig` |
+| Unit tests | `zig test torrent.zig`, inside the pinned toolchain (`docker build --target unit`) |
 | Build and smoke | `make && python3 tests/smoke.py` |
-| Docker build | `docker build -t retrorelay .` |
+| Image build | `docker build --target runtime`, cached and exported as an artifact |
+| Container smoke test | Starts the published image, checks `/health`, the page and that it still runs as UID 1000 |
+| Syft SBOM | SPDX document of the runtime image, kept 14 days |
+| Grype | Scans the SBOM and fails on fixable high/critical findings |
+| Trivy | Scans the image and fails on fixable high/critical findings |
+
+A `v*` tag additionally runs **Publish image**: it verifies the tag is semantic, that the commit belongs to `main`, that the image labels carry the version and revision, and only then pushes `jonasbrother97/retrorelay` to Docker Hub with `latest`, `major.minor` and `version` tags, provenance and an image SBOM. It needs the repository secret `DOCKERHUB_TOKEN` and the variable or secret `DOCKERHUB_USERNAME`; the `dockerhub` environment can hold approvals.
 
 The smoke test starts the compiled server with an in-process qBittorrent fixture, so no real qBittorrent instance is needed. It covers torrent ingestion, per-file selection, extraction, PS1/PS2/PSP publishing, companions, reprocessing, the queue filters and the write validation.
 
