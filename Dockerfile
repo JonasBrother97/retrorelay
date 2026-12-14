@@ -25,7 +25,7 @@ LABEL org.opencontainers.image.source="https://github.com/JonasBrother97/retrore
 RUN printf 'deb http://deb.debian.org/debian-security trixie-security main\n' > /etc/apt/sources.list.d/security.list \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
-      libc6 libssl3t64 libcurl4t64 libarchive13t64 libsqlite3-0 libmicrohttpd12t64 \
+      libc6 libssl3t64 libcurl4t64 libarchive13t64 libsqlite3-0 libmicrohttpd12t64 libzstd1 \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -o 1000 -g 1000 /data
 COPY --from=build /src/retrorelay /usr/local/bin/retrorelay
