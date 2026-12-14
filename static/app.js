@@ -109,6 +109,7 @@ function renderGames(items, active) {
     caption();
     box.addEventListener('change',change);
     if (!game.platform) control.addEventListener('change',change);
+    card.prepend(element('span', String(game.index).padStart(4,'0'), 'tag'));
     card.append(label,control);
     if (game.imported) {
       const remove = element('button','Remover','danger');
@@ -254,6 +255,7 @@ async function refreshJobs() {
       const showPct = (job.state === 'downloading' || job.state === 'preparing') && job.progress > 0;
       const caption = stateNames[job.state] + (showPct ? ' · ' + percent(job.progress) : '');
       const view = row(job.name.split('/').pop(), [options?.destinations.find(x => x.id === job.destination)?.label,job.detail].filter(Boolean).join(' · '));
+      view.prepend(element('span', String(job.idx).padStart(4,'0'), 'tag'));
       if (showPct) {
         const bar = element('progress','','row-progress');
         bar.max = 1; bar.value = job.progress;
@@ -428,7 +430,7 @@ function renderFolderList() {
   list.replaceChildren();
   const addItem = (path, label) => {
     const chosen = folderSelection.has(path);
-    const item = element('button', (chosen ? '☑ ' : '☐ ') + label, 'folder-item');
+    const item = element('button', label, 'folder-item');
     item.type = 'button';
     item.dataset.path = path;
     item.title = path || 'Raiz do torrent';
@@ -757,8 +759,7 @@ $('remove-pack').addEventListener('click',() => {
   $('remove-status').textContent='';
   $('remove-dialog').showModal();
 });
-$('remove-cancel').addEventListener('click',() => $('remove-dialog').close());
-$('remove-form').addEventListener('submit',async event => {
+$('remove-cancel').addEventListener('click',() => $('remove-dialog').close());$('remove-form').addEventListener('submit',async event => {
   event.preventDefault();
   const hash=$('pack').value;
   if (!hash) return;
@@ -820,6 +821,33 @@ $('qbit-status').addEventListener('click',() => { $('qbit-dialog').showModal(); 
 $('qbit-close').addEventListener('click',() => $('qbit-dialog').close());
 $('qbit-test').addEventListener('click',qbitStatus);
 $('destination').addEventListener('change',updateSelection);
+$('rename-destination').addEventListener('click',() => {
+  const id=$('destination').value;
+  if (!id) { $('status').textContent='Escolha um destino antes de renomear.'; return; }
+  const dest=options?.destinations.find(d => d.id===id);
+  $('destination-name').value=dest?.label||'';
+  $('destination-status').textContent='';
+  $('destination-dialog').showModal();
+  $('destination-name').select();
+});
+$('destination-cancel').addEventListener('click',() => $('destination-dialog').close());
+$('destination-form').addEventListener('submit',async event => {
+  event.preventDefault();
+  const id=$('destination').value;
+  if (!id) return;
+  const label=$('destination-name').value.trim();
+  try {
+    const result=await api('/api/destinations/rename',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':'application/json'},body:JSON.stringify({id,label})});
+    const dest=options?.destinations.find(d => d.id===id);
+    if (dest) dest.label=result.label;
+    const option=[...$('destination').options].find(item => item.value===id);
+    if (option) option.text=result.label;
+    $('destination-dialog').close();
+    updateSelection();
+    await refreshJobs();
+    $('status').textContent='Destino renomeado.';
+  } catch (error) { $('destination-status').textContent=error.message; }
+});
 $('all-games').addEventListener('click',() => {search.status='';list()});
 $('downloaded-games').addEventListener('click',() => {search.status='downloaded';list()});
 $('downloading-games').addEventListener('click',() => {search.status='active';list()});

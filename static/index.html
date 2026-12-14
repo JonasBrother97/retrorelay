@@ -3,31 +3,31 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#0e1116">
+<meta name="theme-color" content="#0d110e">
 <title>RetroRelay</title>
 <link rel="stylesheet" href="/style.css">
 <script defer src="/app.js"></script>
 </head>
 <body>
-<header class="topbar">
-<div class="wrap topbar-inner">
+<aside class="sidebar">
 <a class="brand" href="#library" aria-label="RetroRelay">
-<span class="mark" aria-hidden="true">R</span>
-<span class="brand-text"><strong>RetroRelay</strong><small>Biblioteca Batocera</small></span>
+<span class="mark" aria-hidden="true"></span>
+<span class="brand-text"><strong>RetroRelay</strong><small>Batocera via SMB</small></span>
 </a>
 <nav class="tabs" aria-label="Seções">
 <a href="#library" data-tab="library" class="active">Biblioteca</a>
 <a href="#queue" data-tab="queue">Fila <span id="badge" class="badge">0</span></a>
 </nav>
-<button id="qbit-status" type="button" class="ghost">qBittorrent</button>
-</div>
-</header>
+<button id="qbit-status" type="button" class="ghost qbit" aria-label="qBittorrent">
+<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0V8Z"/><path d="M12 17v4"/></svg>
+<span>qBittorrent</span>
+</button>
+</aside>
 
-<main class="wrap">
+<main class="content">
 <section class="intro" aria-labelledby="page-title">
-<p class="eyebrow">SMB · Batocera</p>
-<h1 id="page-title">Seus jogos prontos para o Batocera</h1>
-<p class="lead">Baixe pelo qBittorrent, escolha o que importar e o RetroRelay publica nas pastas finais que o Batocera lê pelo SMB.</p>
+<h1 id="page-title">Jogos prontos para o Batocera</h1>
+<p class="lead">Baixe pelo qBittorrent, escolha o que importar e o RetroRelay publica nas pastas que o Batocera lê por SMB.</p>
 </section>
 
 <details class="panel add-panel" id="add-panel">
@@ -45,7 +45,7 @@
 
 <section id="library" class="panel" aria-labelledby="library-title">
 <header class="panel-head">
-<div>
+<div class="panel-title">
 <h2 id="library-title">Jogos no pack</h2>
 <p class="meta">Escolha um pack, filtre a lista e monte a seleção.</p>
 </div>
@@ -56,12 +56,12 @@
 <label>Pack<span class="pack-row"><select id="pack" required></select></span></label>
 <label>Jogo<input id="query" type="search" placeholder="Ex.: God of War" maxlength="200"></label>
 <label>Região<select id="region"><option value="">Todas</option></select></label>
-<button type="submit" class="primary">Buscar</button>
+<button type="submit">Buscar</button>
 </form>
 
 <div class="action-bar">
 <div class="action-main">
-<button id="import-downloaded" type="button" class="primary">Importar baixados</button>
+<button id="import-downloaded" type="button">Importar baixados</button>
 <button id="download-updates" type="button">Baixar updates/DLC</button>
 <button id="reprocess-pack" type="button">Reprocessar publicados</button>
 </div>
@@ -78,13 +78,17 @@
 <details class="pack-settings">
 <summary>Configurações do pack</summary>
 <div class="settings-grid">
-<label class="inline"><input type="checkbox" id="show-companions"> Mostrar packs de updates/DLC</label>
-<div class="destination">
-<label>Onde vou jogar<select id="destination"></select></label>
-<p id="paths" class="meta"></p>
+<section class="settings-block">
+<h3>Onde vou jogar</h3>
+<p class="meta">Os arquivos vão para a pasta do destino escolhido. Cada destino é um caminho montado no servidor.</p>
+<div class="destination-row">
+<select id="destination" aria-label="Onde vou jogar"></select>
+<button id="rename-destination" type="button">Renomear</button>
 </div>
-<div class="contents-panel">
-<label class="contents-label">Pastas, consoles e papel no pack</label>
+<p id="paths" class="meta"></p>
+</section>
+<section class="settings-block contents-panel">
+<label class="contents-label" for="content-list">Pastas, consoles e papel no pack</label>
 <div id="content-list" class="content-list" role="list" aria-label="Pastas do pack"></div>
 <div class="pack-content-row">
 <label>Adicionar pasta<input id="pack-path" list="pack-paths" placeholder="Pasta do torrent (vazio = raiz)"><datalist id="pack-paths"></datalist></label>
@@ -92,7 +96,7 @@
 <button id="apply-path" type="button">Adicionar</button>
 </div>
 <p class="meta">O mesmo torrent pode alimentar várias pastas: um console, outro console, ou updates/DLC. Cada pasta tem o seu próprio console e papel.</p>
-</div>
+</section>
 </div>
 </details>
 
@@ -100,6 +104,7 @@
 <button id="all-games" type="button" aria-pressed="true">Todos</button>
 <button id="downloaded-games" type="button" aria-pressed="false">Baixados</button>
 <button id="downloading-games" type="button" aria-pressed="false">Baixando (0)</button>
+<label class="inline filters-toggle"><input type="checkbox" id="show-companions"> Mostrar packs de updates/DLC</label>
 <button id="reload-pack" type="button" class="ghost">Atualizar do qBittorrent</button>
 </div>
 
@@ -118,7 +123,7 @@
 
 <section id="queue" class="panel" aria-labelledby="queue-title">
 <header class="panel-head">
-<div>
+<div class="panel-title">
 <h2 id="queue-title">Fila de importação</h2>
 <p class="meta">Acompanhe o processamento e cancele o que não quiser.</p>
 </div>
@@ -136,9 +141,9 @@
 <div id="jobs" class="list compact"></div>
 <nav id="queue-pagination" class="pager" aria-label="Páginas da fila"><button id="queue-prev" type="button">Anterior</button><span id="queue-page" class="meta"></span><button id="queue-next" type="button">Próxima</button></nav>
 </section>
-</main>
 
-<footer class="wrap footer"><span>RetroRelay · Batocera via SMB</span><a href="#library">Voltar ao topo</a></footer>
+<footer class="footer"><span>RetroRelay · Batocera via SMB</span><a href="#library">Voltar ao topo</a></footer>
+</main>
 
 <dialog id="rename-dialog" aria-labelledby="rename-title">
 <form id="rename-form">
@@ -147,6 +152,16 @@
 <p class="meta">O nome é salvo neste servidor. Deixe em branco para voltar ao nome automático da pasta do console.</p>
 <p id="rename-status" role="status"></p>
 <div class="dialog-actions"><button id="rename-cancel" type="button">Cancelar</button><button type="submit" class="primary">Salvar</button></div>
+</form>
+</dialog>
+
+<dialog id="destination-dialog" aria-labelledby="destination-title">
+<form id="destination-form">
+<h2 id="destination-title">Renomear destino</h2>
+<label>Nome do destino<input id="destination-name" type="text" maxlength="40"></label>
+<p class="meta">Só o nome muda. O caminho continua vindo da configuração do servidor. Deixe em branco para voltar ao nome padrão.</p>
+<p id="destination-status" role="status"></p>
+<div class="dialog-actions"><button id="destination-cancel" type="button">Cancelar</button><button type="submit" class="primary">Salvar</button></div>
 </form>
 </dialog>
 
