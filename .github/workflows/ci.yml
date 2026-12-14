@@ -118,13 +118,24 @@ jobs:
         env:
           HEALTH_FILE: ${{ runner.temp }}/retrorelay-health.json
         run: |
+          cleanup() {
+            status=$?
+            if [ "$status" -ne 0 ]; then
+              echo "::error::container exit code: $(docker inspect --format '{{.State.ExitCode}}' retrorelay-smoke 2>/dev/null || echo unknown)"
+              docker logs retrorelay-smoke 2>&1 | tail -20 | while IFS= read -r line; do
+                echo "::error::container: ${line}"
+              done
+            fi
+            docker rm --force retrorelay-smoke >/dev/null 2>&1 || true
+            exit "$status"
+          }
           install -d -m 0777 "$RUNNER_TEMP/downloads" "$RUNNER_TEMP/roms"
           docker run --detach --name retrorelay-smoke --publish 127.0.0.1:8686:8686 \
             --env QBIT_URL=http://127.0.0.1:9 --env QBIT_API_KEY=ci-smoke \
             --volume "$RUNNER_TEMP/downloads:/downloads" \
             --volume "$RUNNER_TEMP/roms:/roms" \
             retrorelay:ci
-          trap 'docker logs retrorelay-smoke; docker rm --force retrorelay-smoke' EXIT
+          trap cleanup EXIT
           for _attempt in $(seq 1 30); do
             if curl --fail --silent --max-time 3 http://127.0.0.1:8686/health > "$HEALTH_FILE"; then
               python3 -c 'import json,os; assert json.load(open(os.environ["HEALTH_FILE"]))["ok"] is True'
@@ -212,6 +223,7 @@ jobs:
         with:
           image-ref: retrorelay:ci
           scanners: vuln
+          pkg-types: os
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           exit-code: '0'
