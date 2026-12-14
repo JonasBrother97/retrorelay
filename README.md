@@ -77,7 +77,7 @@ Set these values in your environment or in an untracked `.env` for Docker:
 | `QBIT_URL` | qBittorrent Web API base URL, reachable from RetroRelay |
 | `QBIT_API_KEY` | qBittorrent Web API bearer key, kept outside Git |
 | `RELAY_PACKS` | Optional existing packs, as a JSON array with `hash` and `platform`. Names come from the torrent folders and can be changed in the interface |
-| `RELAY_DESTINATIONS` | Optional JSON array of extra destinations with unique `id`, `label`, mounted `root` and optional display path `display` |
+| `RELAY_DESTINATIONS` | Optional JSON array of extra destinations with unique `id`, `label`, mounted `root` and optional display path `display`. The interface can rename a destination; the path stays in this configuration |
 | `BATOCERA_ROMS_LABEL` | Optional host path shown in the interface for the default Batocera destination |
 | `TORRENT_LINK_HOSTS` | Comma-separated HTTPS domains for direct links, defaults to the MiNERVA Archive domains |
 | `QBIT_DOWNLOADS_ROOT` | Path prefix as reported by qBittorrent, default `/downloads/torrents` |
@@ -96,6 +96,14 @@ Example pack configuration:
 ```dotenv
 RELAY_PACKS=[{"hash":"0123456789abcdef0123456789abcdef01234567","platform":"ps2"}]
 ```
+
+**Onde vou jogar** lists the destinations this deployment offers. A destination is a path mounted into the container, so adding one is deployment configuration, not an interface setting; the interface only renames it (the override lives in SQLite, and an empty name returns to the configured label). Mount each place you play on, then name it for what it is:
+
+```dotenv
+RELAY_DESTINATIONS=[{"id":"pc","label":"PC pessoal","root":"/mnt/pc/roms","display":"\\\\DESKTOP-ABC\\roms"},{"id":"outro","label":"Outro PC","root":"/mnt/outro/roms"}]
+```
+
+The default `Batocera` destination uses `BATOCERA_ROMS_DIR` and shows `BATOCERA_ROMS_LABEL` in the interface. Mounts must be distinct paths; overlapping roots are rejected at startup.
 
 RetroRelay covers the main file-based consoles and handhelds found in No-Intro and Redump sets (Nintendo, Sega, Sony, Microsoft, Atari, NEC, SNK, Bandai and others), plus arcade sets for FBNeo and MAME. Arcade ROM zips are copied as-is to `roms/fbneo` or `roms/mame`; select the console in **Console do pack** when the pack name does not identify it. Arcade romsets, computer systems and folder-based titles (for example PS4 and Wii U folder installs, or PS3 `.ps3` folders) do not fit the one-file-per-game model and are not imported; Wii U single-file `.wua`, `.wud` and `.wux` dumps are imported as regular disc files. PS3 decrypted ISO, PSN and SquashFS images are handled as regular disc files. Console detection checks the pack and file paths, with a manual override. Region, revision, disc number and language tags come from filenames. Supported cartridge ZIPs pass through unchanged. Disc archives are extracted and PS1 CUE tracks within the ZIP are validated. Separate disc archives remain separate game folders. CUE tracks inside disc archives are validated before publishing. Vita ZIPs are installed into `saves/psvita/ux0/app/<TITLEID>` and exposed to Batocera through a `.psvita` launcher named with the title ID, so Vita3K starts the installed game directly; NoNpDrm archives keep their title folder and Mai dumps are identified by `sce_sys/param.sfo`. Switch game files are copied or extracted, while emulator-specific update and DLC installation remains in the emulator. Xbox images must already be in XISO format for xemu; RetroRelay copies them unchanged. The console shown for each game comes from the pack folder, and the per-game console selector only appears when the pack does not identify one. **Pastas e consoles do pack** lists the paths inside the torrent used by the pack, each with an optional console and a role (games or updates/DLC). **Escolher pastas** opens a filterable folder list for multi-selection, and typing a path appends another folder. A single torrent can feed several folders at once; each content keeps its own console and role, and the game list merges the games folders. Adding a `.torrent` or link opens a setup dialog with the pack name and the folders already configured (or the torrent root), so the first folder can be a console, another folder another console, and another one updates/DLC.
 

@@ -620,6 +620,44 @@ fn destinationFor(id: []const u8) ?Destination {
     return null;
 }
 
+// The deployment sets where a destination writes; the label is the only part
+// the interface can rename, stored in SQLite like the pack names.
+fn storedDestinationLabel(db: *c.sqlite3, a: A, id: []const u8) []const u8 {
+    const s = statement(db, "SELECT label FROM destination_labels WHERE id=?") catch return "";
+    defer _ = c.sqlite3_finalize(s);
+    bind(s, 1, id);
+    if (c.sqlite3_step(s) != c.SQLITE_ROW) return "";
+    return col(a, s, 0) catch "";
+}
+
+fn saveDestinationLabel(id: []const u8, label: []const u8) !void {
+    const db = try openDb();
+    defer _ = c.sqlite3_close(db);
+    if (label.len == 0) {
+        const del = try statement(db, "DELETE FROM destination_labels WHERE id=?");
+        defer _ = c.sqlite3_finalize(del);
+        bind(del, 1, id);
+        if (c.sqlite3_step(del) != c.SQLITE_DONE) return error.Database;
+        return;
+    }
+    const s = try statement(db, "INSERT INTO destination_labels(id,label) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET label=excluded.label");
+    defer _ = c.sqlite3_finalize(s);
+    bind(s, 1, id);
+    bind(s, 2, label);
+    if (c.sqlite3_step(s) != c.SQLITE_DONE) return error.Database;
+}
+
+fn destinationsWithLabels(a: A) ![]const Destination {
+    const targets = try a.dupe(Destination, cfg.destinations);
+    const db = openDb() catch return targets;
+    defer _ = c.sqlite3_close(db);
+    for (targets) |*target| {
+        const label = storedDestinationLabel(db, a, target.id);
+        if (label.len > 0) target.label = label;
+    }
+    return targets;
+}
+
 fn cleanName(name: []const u8) ?[]const u8 {
     const trimmed = std.mem.trim(u8, name, " \t\r\n");
     if (trimmed.len == 0 or trimmed.len > 80) return null;
@@ -765,7 +803,8 @@ fn migrate(db: *c.sqlite3) !void {
     if (path_result != c.SQLITE_ROW and path_result != c.SQLITE_DONE) return error.Database;
     if (c.sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS pack_contents(hash TEXT NOT NULL,path TEXT NOT NULL DEFAULT '',platform TEXT NOT NULL DEFAULT '',role TEXT NOT NULL DEFAULT '',PRIMARY KEY(hash,path));" ++
         "INSERT OR IGNORE INTO pack_contents(hash,path,platform) SELECT hash,path,platform FROM packs WHERE (path<>'' OR platform<>'') AND hash NOT IN (SELECT hash FROM pack_contents);" ++
-        "UPDATE packs SET path='', platform='';", null, null, null) != c.SQLITE_OK) return error.Database;
+        "UPDATE packs SET path='', platform='';" ++
+        "CREATE TABLE IF NOT EXISTS destination_labels(id TEXT PRIMARY KEY,label TEXT NOT NULL);", null, null, null) != c.SQLITE_OK) return error.Database;
     const content_role = try statement(db, "SELECT 1 FROM pragma_table_info('pack_contents') WHERE name='role'");
     const content_role_result = c.sqlite3_step(content_role);
     _ = c.sqlite3_finalize(content_role);
@@ -1438,7 +1477,20 @@ fn publishFlat(a: A, job: Job, t: Torrent, game: Game, target: Destination, plat
     const file_name = std.fs.path.basename(game.name);
     if (!safeRelative(file_name)) return error.UnsafePath;
     if (cfg.saves.len > 0 and eqExt(file_name, ".zip")) {
-        if (eql(u8, platform, "psvita")) return publishVitaCompanion(a, job, t, game);
+        if (eql(u8, platform, "psvita")) {
+            // Vita patch ZIPs are either ux0 layouts (patch/, addcont/ or a
+            // title folder) or a retail .pkg. The .pkg cannot be installed
+            // without keys, so when the layout is unknown the ZIP is staged
+            // like any other package for the emulator to install.
+            const done = blk: {
+                publishVitaCompanion(a, job, t, game) catch |err| switch (err) {
+                    error.UnsupportedLayout => break :blk false,
+                    else => return err,
+                };
+                break :blk true;
+            };
+            if (done) return;
+        }
         if (eql(u8, platform, "xbox360")) {
             const done = blk: {
                 publishXboxCompanion(a, job, t, game) catch |err| switch (err) {
@@ -1461,7 +1513,7 @@ fn publishFlat(a: A, job: Job, t: Torrent, game: Game, target: Destination, plat
         return;
     }
     const local = try localPath(a, t, game);
-    if (eql(u8, platform, "xbox360") and eqExt(file_name, ".zip")) {
+    if ((eql(u8, platform, "xbox360") or eql(u8, platform, "psvita")) and eqExt(file_name, ".zip")) {
         const stem = std.fs.path.stem(file_name);
         if (!safeRelative(stem)) return error.UnsafePath;
         const out_dir = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ parent, stem }, 0);
@@ -2185,7 +2237,7 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
     }
     const upload: *Upload = @ptrCast(@alignCast(context.*.?));
     if (upload_size.* != 0) {
-        const limit: usize = if (eql(u8, path, "/api/packs")) 32 * 1024 * 1024 else if (eql(u8, path, "/api/jobs") or eql(u8, path, "/api/packs/rename") or eql(u8, path, "/api/packs/remove") or eql(u8, path, "/api/packs/role") or eql(u8, path, "/api/packs/platform") or eql(u8, path, "/api/packs/path") or eql(u8, path, "/api/packs/contents") or eql(u8, path, "/api/games/remove") or eql(u8, path, "/api/packs/updates") or eql(u8, path, "/api/games/reprocess") or eql(u8, path, "/api/packs/reprocess") or eql(u8, path, "/api/packs/import")) 128 * 1024 else 0;
+        const limit: usize = if (eql(u8, path, "/api/packs")) 32 * 1024 * 1024 else if (eql(u8, path, "/api/jobs") or eql(u8, path, "/api/packs/rename") or eql(u8, path, "/api/packs/remove") or eql(u8, path, "/api/packs/role") or eql(u8, path, "/api/packs/platform") or eql(u8, path, "/api/packs/path") or eql(u8, path, "/api/packs/contents") or eql(u8, path, "/api/games/remove") or eql(u8, path, "/api/packs/updates") or eql(u8, path, "/api/games/reprocess") or eql(u8, path, "/api/packs/reprocess") or eql(u8, path, "/api/packs/import") or eql(u8, path, "/api/destinations/rename")) 128 * 1024 else 0;
         if (!post or !sameOrigin(conn) or upload_size.* > limit or upload.bytes.items.len > limit - upload_size.*) {
             upload.rejected = true;
         } else if (!upload.rejected) {
@@ -2216,7 +2268,7 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
             return sendJson(a, conn, 200, packs);
         }
         if (eql(u8, path, "/api/options")) {
-            return sendJson(a, conn, 200, .{ .platforms = media.platforms, .destinations = cfg.destinations });
+            return sendJson(a, conn, 200, .{ .platforms = media.platforms, .destinations = destinationsWithLabels(a) catch cfg.destinations });
         }
         if (eql(u8, path, "/api/qbit")) {
             const version = qbitProbe(a, "version") catch |err| {
@@ -2277,6 +2329,16 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         if (trimmed.len > 0 and cleanName(trimmed) == null) return fail(a, conn, 400, "Nome inválido.");
         setPackName(body.hash, trimmed) catch return fail(a, conn, 500, "Não consegui salvar o nome.");
         return sendJson(a, conn, 200, .{ .ok = true, .name = packLabel(body.hash, pack.name) });
+    }
+    if (post and eql(u8, path, "/api/destinations/rename")) {
+        const Rename = struct { id: []const u8 = "", label: []const u8 = "" };
+        const body = jsonParse(Rename, a, upload.bytes.items) catch return fail(a, conn, 400, "Pedido de renomeação inválido.");
+        const target = destinationFor(body.id) orelse return fail(a, conn, 404, "Destino não configurado.");
+        const trimmed = std.mem.trim(u8, body.label, " \t\r\n");
+        if (trimmed.len > 40) return fail(a, conn, 400, "Use até 40 caracteres.");
+        if (trimmed.len > 0 and cleanName(trimmed) == null) return fail(a, conn, 400, "Nome inválido.");
+        saveDestinationLabel(target.id, trimmed) catch return fail(a, conn, 500, "Não consegui salvar o nome do destino.");
+        return sendJson(a, conn, 200, .{ .ok = true, .id = target.id, .label = if (trimmed.len > 0) trimmed else target.label });
     }
     if (post and eql(u8, path, "/api/packs/contents")) {
         const Request = struct { hash: []const u8 = "", contents: []const Content = &.{} };

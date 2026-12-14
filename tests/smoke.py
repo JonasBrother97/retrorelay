@@ -160,6 +160,10 @@ def main():
         with zipfile.ZipFile(dlc_zip, "w") as z:
             z.writestr("addcont/PCSE00005/DLC00001/data.bin", b"dlc")
         files[vita_upd][1]["size"] = dlc_zip.stat().st_size
+        pkg_zip = vita_upd_dir / "LittleBigPlanet (USA) (v1.22) (Update).zip"
+        with zipfile.ZipFile(pkg_zip, "w") as z:
+            z.writestr("UP9000-PCSA00017_00-TEST-A0122-V0100.pkg", b"retail-patch")
+        files[vita_upd].append(dict(index=32, name="Vita/LittleBigPlanet (USA) (v1.22) (Update).zip", progress=1, priority=1, size=pkg_zip.stat().st_size))
         xbox_upd_dir = root / "downloads/xbox-upd/Xbox"
         xbox_upd_dir.mkdir(parents=True)
         xbox_zip = xbox_upd_dir / "Example (USA) [Title Update] [v5].zip"
@@ -315,6 +319,26 @@ def main():
             else:
                 raise AssertionError("accepted unauthenticated browser mutation")
             assert req("/api/jobs")[0]["destination"] == "batocera"
+            destinations = {d["id"]: d for d in req("/api/options")["destinations"]}
+            assert destinations["folder"]["label"] == "Generic"
+            renamed = req("/api/destinations/rename", json.dumps(dict(id="folder", label="PC pessoal")).encode(), "application/json")
+            assert renamed["ok"] and renamed["label"] == "PC pessoal"
+            assert {d["id"]: d for d in req("/api/options")["destinations"]}["folder"]["label"] == "PC pessoal"
+            try:
+                req("/api/destinations/rename", json.dumps(dict(id="missing", label="x")).encode(), "application/json")
+            except HTTPError as exc:
+                assert exc.code == 404
+            else:
+                raise AssertionError("renamed a destination that is not configured")
+            try:
+                req("/api/destinations/rename", json.dumps(dict(id="folder", label="x" * 41)).encode(), "application/json")
+            except HTTPError as exc:
+                assert exc.code == 400
+            else:
+                raise AssertionError("accepted a destination label that is too long")
+            reset = req("/api/destinations/rename", json.dumps(dict(id="folder", label="")).encode(), "application/json")
+            assert reset["label"] == "Generic"
+            assert {d["id"]: d for d in req("/api/options")["destinations"]}["folder"]["label"] == "Generic"
             assert req("/api/packs", b"magnet:?xt=urn:btih:" + ps1.encode())["hash"] == ps1
             assert req("/api/packs", b"magnet:?xt=urn:btih:" + metadata.encode())["pending"]
             pending = req("/api/files?" + urlencode(dict(pack=metadata)))
@@ -402,6 +426,9 @@ def main():
             assert (root / "saves/psvita/ux0/patch/PCSE00005/sce_sys/param.sfo").read_bytes() == b"patch"
             assert (root / "saves/psvita/ux0/addcont/PCSE00005/DLC00001/data.bin").read_bytes() == b"dlc"
             assert not (root / "updates/psvita").exists()
+            assert enqueue(vita_upd, 32)["ok"]
+            wait_for(lambda: any(j["hash"] == vita_upd and j["idx"] == 32 and j["state"] == "ready" for j in req("/api/jobs")))
+            assert (root / "updates/psvita/LittleBigPlanet (USA) (v1.22) (Update)/UP9000-PCSA00017_00-TEST-A0122-V0100.pkg").read_bytes() == b"retail-patch"
             xb = req("/api/packs/updates", json.dumps(dict(hash=xbox360)).encode(), "application/json")
             assert xb["ok"] and xb["added"] == 1
             assert not any(j["hash"] == xbox_upd and j["idx"] in (41, 42) for j in req("/api/jobs"))
