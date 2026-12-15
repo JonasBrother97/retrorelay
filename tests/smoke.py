@@ -46,7 +46,8 @@ def main():
         ps2: [dict(index=4, name="Example II.iso", progress=1, priority=1, size=11),
               dict(index=5, name="Unsafe.zip", progress=1, priority=1, size=0),
               dict(index=50, name="Example III.iso", progress=1, priority=0, size=0)],
-        gba: [dict(index=0, name="Example GBA.zip", progress=0, priority=1, size=0)],
+        gba: [dict(index=0, name="Example GBA.zip", progress=0, priority=1, size=0),
+              dict(index=14, name="Extract Me (USA).zip", progress=1, priority=1, size=0)],
         metadata: [],
         vita: [dict(index=8,name=vita_game,progress=1,priority=1,size=0),
                dict(index=13,name="No-Intro/Sony - PlayStation Vita (PSN) (Content)/Example Pkg (USA).zip",progress=1,priority=1,size=0)],
@@ -202,6 +203,9 @@ def main():
         with zipfile.ZipFile(gba_path / "Example GBA.zip", "w") as z:
             z.writestr("game.gba", b"fixture")
         files[gba][0]["size"] = (gba_path / "Example GBA.zip").stat().st_size
+        with zipfile.ZipFile(gba_path / "Extract Me (USA).zip", "w") as z:
+            z.writestr("Extract Me (USA).gba", b"extract-fixture")
+        files[gba][1]["size"] = (gba_path / "Extract Me (USA).zip").stat().st_size
         psp_zip = root / "downloads/psp/Minerva_Myrient/Redump/Sony - PlayStation Portable/Example (Europe).zip"
         psp_zip.parent.mkdir(parents=True)
         with zipfile.ZipFile(psp_zip, "w") as z:
@@ -380,6 +384,7 @@ def main():
             batch = dict(pack=ps2, destination="batocera", items=[dict(file=4), dict(file=5)])
             assert req("/api/jobs",json.dumps(batch).encode(),"application/json")["count"] == 2
             assert enqueue(gba, 0, "folder")["ok"]
+            assert req("/api/jobs", json.dumps(dict(pack=gba, destination="folder", extract=True, items=[dict(file=14)])).encode(), "application/json")["count"] == 1
             assert req("/api/packs", b"magnet:?xt=urn:btih:" + vita.encode())["hash"] == vita
             result = req("/api/files?" + urlencode(dict(pack=vita)))
             assert "PlayStation Vita" in result["pack_name"]
@@ -391,7 +396,7 @@ def main():
 
             def completed():
                 rows = {j["idx"]:j["state"] for j in req("/api/jobs")}
-                return rows == {9:"ready",1:"ready",4:"ready",5:"error",0:"ready",8:"ready",13:"ready",6:"ready",11:"ready",20:"ready",21:"ready",30:"ready",31:"ready"}
+                return rows == {9:"ready",1:"ready",4:"ready",5:"error",0:"ready",14:"ready",8:"ready",13:"ready",6:"ready",11:"ready",20:"ready",21:"ready",30:"ready",31:"ready"}
 
             wait_for(completed)
             assert (root / "roms/psx/Example (USA)/track.bin").read_bytes() == b"disc-fixture"
@@ -423,6 +428,8 @@ def main():
             gba_out = root / "generic/gba/Example GBA/Example GBA.zip"
             assert gba_out.is_file()
             assert os.stat(gba_out).st_ino == os.stat(gba_path / "Example GBA.zip").st_ino
+            assert (root / "generic/gba/Extract Me (USA)/Extract Me (USA).gba").read_bytes() == b"extract-fixture"
+            assert not (root / "generic/gba/Extract Me (USA)/Extract Me (USA).zip").exists()
             assert (root / "saves/psvita/ux0/app/PCSE00005/eboot.bin").read_bytes() == b"vita-fixture"
             assert (root / "roms/psvita/Example (Europe) [PCSE00005].psvita").read_bytes() == b"PCSE00005"
             assert not (root / "roms/psvita/Example (Europe)").exists()
@@ -436,6 +443,9 @@ def main():
             assert req("/api/games/reprocess", json.dumps(dict(hash=gba, idx=0)).encode(), "application/json")["count"] == 1
             wait_for(lambda: any(j["hash"] == gba and j["idx"] == 0 and j["state"] == "ready" for j in req("/api/jobs")))
             assert (root / "generic/gba/Example GBA/Example GBA.zip").exists()
+            assert req("/api/games/reprocess", json.dumps(dict(hash=gba, idx=14, extract=False)).encode(), "application/json")["count"] == 1
+            wait_for(lambda: (root / "generic/gba/Extract Me (USA)/Extract Me (USA).zip").is_file())
+            assert not (root / "generic/gba/Extract Me (USA)/Extract Me (USA).gba").exists()
             pack_reprocess = req("/api/packs/reprocess", json.dumps(dict(hash=ps1)).encode(), "application/json")
             assert pack_reprocess["ok"] and pack_reprocess["count"] >= 1
             assert req("/api/games/remove", json.dumps(dict(hash=ps2, idx=4)).encode(), "application/json")["ok"]

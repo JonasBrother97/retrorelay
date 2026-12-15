@@ -18,9 +18,9 @@ const Destination = struct { id: []const u8, label: []const u8, root: []const u8
 const Torrent = struct { hash: []const u8, save_path: []const u8, state: []const u8, name: []const u8 = "", tags: []const u8 = "", dlspeed: u64 = 0, eta: u64 = 0, num_seeds: u32 = 0, num_leechs: u32 = 0 };
 const Game = struct { index: u32, name: []const u8, progress: f64, priority: u8, size: u64, platform: []const u8 = "", action: []const u8 = "", kind: []const u8 = "", imported: bool = false };
 const Selection = struct { file: u32, platform: []const u8 = "" };
-const Batch = struct { pack: []const u8, destination: []const u8 = "batocera", items: []const Selection };
-const JobSpec = struct { hash: []const u8, game: Game, platform: []const u8, destination: []const u8 };
-const Job = struct { hash: []const u8, idx: u32, name: []const u8, state: []const u8, progress: f64, detail: []const u8, platform: []const u8, destination: []const u8 };
+const Batch = struct { pack: []const u8, destination: []const u8 = "batocera", extract: bool = false, items: []const Selection };
+const JobSpec = struct { hash: []const u8, game: Game, platform: []const u8, destination: []const u8, extract: bool = false };
+const Job = struct { hash: []const u8, idx: u32, name: []const u8, state: []const u8, progress: f64, detail: []const u8, platform: []const u8, destination: []const u8, extract: bool = false };
 const ActiveJob = struct { index: u32, state: []const u8 };
 const Config = struct {
     packs: []const Pack,
@@ -502,7 +502,7 @@ fn collectJobs(a: A, db: *c.sqlite3, hash: []const u8, idx: ?u32) !std.ArrayList
     return out;
 }
 
-fn reprocessJobs(a: A, hash: []const u8, idx: ?u32, strict: bool) !usize {
+fn reprocessJobs(a: A, hash: []const u8, idx: ?u32, strict: bool, unzip: ?bool) !usize {
     const db = try openDb();
     defer _ = c.sqlite3_close(db);
     const entries = try collectJobs(a, db, hash, idx);
@@ -518,23 +518,43 @@ fn reprocessJobs(a: A, hash: []const u8, idx: ?u32, strict: bool) !usize {
         count += 1;
     }
     if (idx) |id| {
-        const stmt = try statement(db, "UPDATE jobs SET state='queued',progress=0,detail='' WHERE hash=? AND idx=? AND destination=?");
+        const stmt = if (unzip != null)
+            try statement(db, "UPDATE jobs SET state='queued',progress=0,detail='',extract=? WHERE hash=? AND idx=? AND destination=?")
+        else
+            try statement(db, "UPDATE jobs SET state='queued',progress=0,detail='' WHERE hash=? AND idx=? AND destination=?");
         defer _ = c.sqlite3_finalize(stmt);
         for (entries.items) |job| {
             if (eql(u8, job.state, "queued") or eql(u8, job.state, "downloading") or eql(u8, job.state, "preparing")) continue;
-            bind(stmt, 1, hash);
-            _ = c.sqlite3_bind_int64(stmt, 2, id);
-            bind(stmt, 3, job.destination);
+            if (unzip) |flag| _ = c.sqlite3_bind_int(stmt, 1, @intFromBool(flag));
+            if (unzip != null) {
+                bind(stmt, 2, hash);
+                _ = c.sqlite3_bind_int64(stmt, 3, id);
+                bind(stmt, 4, job.destination);
+            } else {
+                bind(stmt, 1, hash);
+                _ = c.sqlite3_bind_int64(stmt, 2, id);
+                bind(stmt, 3, job.destination);
+            }
             if (c.sqlite3_step(stmt) != c.SQLITE_DONE or c.sqlite3_reset(stmt) != c.SQLITE_OK) return error.Database;
         }
     } else {
-        const stmt = try statement(db, "UPDATE jobs SET state='queued',progress=0,detail='' WHERE hash=? AND name=? AND destination=?");
+        const stmt = if (unzip != null)
+            try statement(db, "UPDATE jobs SET state='queued',progress=0,detail='',extract=? WHERE hash=? AND name=? AND destination=?")
+        else
+            try statement(db, "UPDATE jobs SET state='queued',progress=0,detail='' WHERE hash=? AND name=? AND destination=?");
         defer _ = c.sqlite3_finalize(stmt);
         for (entries.items) |job| {
             if (eql(u8, job.state, "queued") or eql(u8, job.state, "downloading") or eql(u8, job.state, "preparing")) continue;
-            bind(stmt, 1, hash);
-            bind(stmt, 2, job.name);
-            bind(stmt, 3, job.destination);
+            if (unzip) |flag| _ = c.sqlite3_bind_int(stmt, 1, @intFromBool(flag));
+            if (unzip != null) {
+                bind(stmt, 2, hash);
+                bind(stmt, 3, job.name);
+                bind(stmt, 4, job.destination);
+            } else {
+                bind(stmt, 1, hash);
+                bind(stmt, 2, job.name);
+                bind(stmt, 3, job.destination);
+            }
             if (c.sqlite3_step(stmt) != c.SQLITE_DONE or c.sqlite3_reset(stmt) != c.SQLITE_OK) return error.Database;
         }
     }
@@ -813,8 +833,14 @@ fn migrate(db: *c.sqlite3) !void {
     const s = try statement(db, "SELECT 1 FROM pragma_table_info('jobs') WHERE name='destination'");
     const result = c.sqlite3_step(s);
     _ = c.sqlite3_finalize(s);
-    if (result == c.SQLITE_ROW) return;
-    if (result != c.SQLITE_DONE or c.sqlite3_exec(db, "BEGIN IMMEDIATE;" ++ new ++ ";INSERT INTO jobs_v2 SELECT *, '', 'batocera' FROM jobs;DROP TABLE jobs;ALTER TABLE jobs_v2 RENAME TO jobs;COMMIT;", null, null, null) != c.SQLITE_OK) return error.Database;
+    if (result == c.SQLITE_DONE) {
+        if (c.sqlite3_exec(db, "BEGIN IMMEDIATE;" ++ new ++ ";INSERT INTO jobs_v2 SELECT *, '', 'batocera' FROM jobs;DROP TABLE jobs;ALTER TABLE jobs_v2 RENAME TO jobs;COMMIT;", null, null, null) != c.SQLITE_OK) return error.Database;
+    } else if (result != c.SQLITE_ROW) return error.Database;
+    const job_extract = try statement(db, "SELECT 1 FROM pragma_table_info('jobs') WHERE name='extract'");
+    const extract_result = c.sqlite3_step(job_extract);
+    _ = c.sqlite3_finalize(job_extract);
+    if (extract_result == c.SQLITE_DONE and c.sqlite3_exec(db, "ALTER TABLE jobs ADD COLUMN extract INTEGER NOT NULL DEFAULT 0", null, null, null) != c.SQLITE_OK) return error.Database;
+    if (extract_result != c.SQLITE_ROW and extract_result != c.SQLITE_DONE) return error.Database;
 }
 
 fn fetchTorrent(a: A, url: []const u8) ![]const u8 {
@@ -1165,6 +1191,7 @@ fn readJobs(a: A, s: *c.sqlite3_stmt) ![]Job {
             .detail = try col(a, s, 5),
             .platform = try col(a, s, 6),
             .destination = try col(a, s, 7),
+            .extract = c.sqlite3_column_int(s, 8) != 0,
         });
     }
     return out.items;
@@ -1239,7 +1266,7 @@ fn putJobs(specs: []const JobSpec) !void {
     defer _ = c.sqlite3_close(db);
     if (c.sqlite3_exec(db, "BEGIN IMMEDIATE", null, null, null) != c.SQLITE_OK) return error.Database;
     errdefer _ = c.sqlite3_exec(db, "ROLLBACK", null, null, null);
-    const s = try statement(db, "INSERT INTO jobs VALUES(?,?,?,'queued',0,'',?,?) ON CONFLICT(hash,idx,destination) DO UPDATE SET state='queued',detail='',platform=excluded.platform WHERE jobs.state='error' AND jobs.name=excluded.name");
+    const s = try statement(db, "INSERT INTO jobs(hash,idx,name,state,progress,detail,platform,destination,extract) VALUES(?,?,?,'queued',0,'',?,?,?) ON CONFLICT(hash,idx,destination) DO UPDATE SET state='queued',detail='',platform=excluded.platform,extract=excluded.extract WHERE jobs.state='error' AND jobs.name=excluded.name");
     defer _ = c.sqlite3_finalize(s);
     for (specs) |spec| {
         bind(s, 1, spec.hash);
@@ -1247,6 +1274,7 @@ fn putJobs(specs: []const JobSpec) !void {
         bind(s, 3, spec.game.name);
         bind(s, 4, spec.platform);
         bind(s, 5, spec.destination);
+        _ = c.sqlite3_bind_int(s, 6, @intFromBool(spec.extract));
         if (c.sqlite3_step(s) != c.SQLITE_DONE or c.sqlite3_reset(s) != c.SQLITE_OK) return error.Database;
     }
     if (c.sqlite3_exec(db, "COMMIT", null, null, null) != c.SQLITE_OK) return error.Database;
@@ -1829,7 +1857,7 @@ fn publish(a: A, job: Job, t: Torrent, game: Game, platform: []const u8) !void {
     if (c.mkdir(stage.ptr, 0o755) != 0) return error.WriteFailed;
     defer clearStage(a, stage);
     update(job, "preparing", 0, "Preparando…");
-    if (eqExt(game.name, ".zip") and !direct(game.name, platform)) {
+    if (eqExt(game.name, ".zip") and (job.extract or !direct(game.name, platform))) {
         try extract(a, local, stage, platform, job);
     } else {
         const copy = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ stage, std.fs.path.basename(game.name) }, 0);
@@ -1986,7 +2014,7 @@ fn importDownloaded(a: A, pack: Pack) !usize {
         if (media.platform(platform) == null or !supported(game, platform)) continue;
         const key = try std.fmt.allocPrint(a, "{d}", .{game.index});
         if (existing.contains(key)) continue;
-        _ = try addSpec(a, &specs, &seen, pack.hash, game, platform, "batocera");
+        _ = try addSpec(a, &specs, &seen, pack.hash, game, platform, "batocera", false);
     }
     try putJobs(specs.items);
     return specs.items.len;
@@ -2119,7 +2147,7 @@ fn scanUpdates(a: A, pack: Pack) !ScanResult {
         for (picks.items) |pick| {
             const key = try std.fmt.allocPrint(a, "{s}:{d}", .{ pick.hash, pick.game.index });
             if (seen.contains(key)) continue;
-            _ = try addSpec(a, &specs, &seen, pick.hash, pick.game, base_platform, "updates");
+            _ = try addSpec(a, &specs, &seen, pick.hash, pick.game, base_platform, "updates", false);
         }
     }
     try putJobs(specs.items);
@@ -2245,11 +2273,11 @@ fn sameOrigin(conn: *c.struct_MHD_Connection) bool {
     return guard != null and eql(u8, std.mem.span(guard), "1");
 }
 
-fn addSpec(a: A, specs: *std.ArrayList(JobSpec), seen: *std.StringHashMap(void), hash: []const u8, game: Game, platform: []const u8, destination: []const u8) !bool {
+fn addSpec(a: A, specs: *std.ArrayList(JobSpec), seen: *std.StringHashMap(void), hash: []const u8, game: Game, platform: []const u8, destination: []const u8, unzip: bool) !bool {
     const key = try std.fmt.allocPrint(a, "{s}:{d}", .{ hash, game.index });
     if (seen.contains(key)) return false;
     try seen.put(key, {});
-    try specs.append(a, .{ .hash = hash, .game = game, .platform = platform, .destination = destination });
+    try specs.append(a, .{ .hash = hash, .game = game, .platform = platform, .destination = destination, .extract = unzip });
     return true;
 }
 
@@ -2507,10 +2535,10 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         return sendJson(a, conn, 200, .{ .ok = true });
     }
     if (post and eql(u8, path, "/api/games/reprocess")) {
-        const Request = struct { hash: []const u8 = "", idx: u32 = 0 };
+        const Request = struct { hash: []const u8 = "", idx: u32 = 0, extract: ?bool = null };
         const body = jsonParse(Request, a, upload.bytes.items) catch return fail(a, conn, 400, "Pedido de reprocessamento inválido.");
         if (!media.validHash(body.hash)) return fail(a, conn, 400, "Pack inválido.");
-        const count = reprocessJobs(a, body.hash, body.idx, true) catch |err| switch (err) {
+        const count = reprocessJobs(a, body.hash, body.idx, true, body.extract) catch |err| switch (err) {
             error.ActiveJob => return fail(a, conn, 409, "O jogo ainda está na fila de importação."),
             error.NotImported => return fail(a, conn, 404, "Jogo não importado."),
             else => return fail(a, conn, 500, "Não consegui reprocessar o jogo."),
@@ -2518,13 +2546,13 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         return sendJson(a, conn, 200, .{ .ok = true, .count = count });
     }
     if (post and eql(u8, path, "/api/packs/reprocess")) {
-        const Request = struct { hash: []const u8 = "" };
+        const Request = struct { hash: []const u8 = "", extract: ?bool = null };
         const body = jsonParse(Request, a, upload.bytes.items) catch return fail(a, conn, 400, "Pedido de reprocessamento inválido.");
         if (body.hash.len == 0) {
             const packs = packsAt(a) catch return fail(a, conn, 500, "Banco de packs indisponível.");
             var count: usize = 0;
             for (packs) |pack| {
-                count += reprocessJobs(a, pack.hash, null, false) catch |err| switch (err) {
+                count += reprocessJobs(a, pack.hash, null, false, body.extract) catch |err| switch (err) {
                     error.Database => return fail(a, conn, 500, "Não consegui reprocessar os packs."),
                     else => 0,
                 };
@@ -2533,7 +2561,7 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         }
         if (!media.validHash(body.hash)) return fail(a, conn, 400, "Pack inválido.");
         _ = (packFor(a, body.hash) catch return fail(a, conn, 500, "Banco de packs indisponível.")) orelse return fail(a, conn, 404, "Pack não configurado.");
-        const count = reprocessJobs(a, body.hash, null, false) catch |err| switch (err) {
+        const count = reprocessJobs(a, body.hash, null, false, body.extract) catch |err| switch (err) {
             error.ActiveJob => return fail(a, conn, 409, "Há importações ativas para este pack."),
             error.NotImported => return fail(a, conn, 404, "Nenhum jogo publicado neste pack."),
             else => return fail(a, conn, 500, "Não consegui reprocessar o pack."),
@@ -2670,7 +2698,7 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
         const batch: Batch = if (upload.bytes.items.len > 0)
             jsonParse(Batch, a, upload.bytes.items) catch return fail(a, conn, 400, "Seleção inválida.")
         else
-            .{ .pack = parameter(conn, "pack"), .destination = parameter(conn, "destination"), .items = &.{.{ .file = std.fmt.parseInt(u32, parameter(conn, "file"), 10) catch return fail(a, conn, 400, "Arquivo inválido."), .platform = parameter(conn, "platform") }} };
+            .{ .pack = parameter(conn, "pack"), .destination = parameter(conn, "destination"), .extract = eql(u8, parameter(conn, "extract"), "1") or eql(u8, parameter(conn, "extract"), "true"), .items = &.{.{ .file = std.fmt.parseInt(u32, parameter(conn, "file"), 10) catch return fail(a, conn, 400, "Arquivo inválido."), .platform = parameter(conn, "platform") }} };
         if (batch.items.len == 0 or batch.items.len > 2000) return fail(a, conn, 400, "Selecione de 1 a 2.000 jogos por vez.");
         const pack = (packFor(a, batch.pack) catch return fail(a, conn, 500, "Banco de packs indisponível.")) orelse return fail(a, conn, 404, "Pack não configurado.");
         if (pack.pending) return fail(a, conn, 409, "Aguarde o qBittorrent preparar o pack.");
@@ -2693,8 +2721,8 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
             const file_kind = media.fileKind(a, game.name) catch return c.MHD_NO;
             const is_companion = companion_pack or !eql(u8, file_kind, "base") or !eql(u8, pathRole(pack, game.name), "games");
             if (is_companion and updates_target == null and cfg.saves.len == 0) return fail(a, conn, 400, "Configure UPDATES_DIR ou BATOCERA_SAVES_DIR para importar updates/DLC.");
-            const spec = JobSpec{ .hash = batch.pack, .game = game, .platform = selected_platform, .destination = if (is_companion) "updates" else destination.id };
-            _ = addSpec(a, &specs, &seen, spec.hash, spec.game, spec.platform, spec.destination) catch return c.MHD_NO;
+            const spec = JobSpec{ .hash = batch.pack, .game = game, .platform = selected_platform, .destination = if (is_companion) "updates" else destination.id, .extract = if (is_companion) false else batch.extract };
+            _ = addSpec(a, &specs, &seen, spec.hash, spec.game, spec.platform, spec.destination, spec.extract) catch return c.MHD_NO;
             if (!is_companion) bases.append(a, spec) catch return c.MHD_NO;
         }
         var companions: usize = 0;
@@ -2721,7 +2749,7 @@ fn handle(_: ?*anyopaque, connection: ?*c.struct_MHD_Connection, url: [*c]const 
                     const key = std.fmt.allocPrint(a, "{s}:{d}", .{ pick.hash, pick.game.index }) catch return c.MHD_NO;
                     if (seen.contains(key)) continue;
                     const kind = media.fileKind(a, pick.game.name) catch "update";
-                    if (addSpec(a, &specs, &seen, pick.hash, pick.game, pick.platform, "updates") catch false) {
+                    if (addSpec(a, &specs, &seen, pick.hash, pick.game, pick.platform, "updates", false) catch false) {
                         companions += 1;
                         infos.append(a, .{ .name = pick.game.name, .kind = kind }) catch return c.MHD_NO;
                         existing.put(key, {}) catch return c.MHD_NO;

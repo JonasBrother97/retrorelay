@@ -18,8 +18,9 @@ const actionFor = (game, platform) => {
   if (!platform) return 'Escolha o console';
   const zip = /\.zip$/i.test(game.name);
   if (platform === 'psvita' && zip) return 'Instalar no Vita3K';
+  if (!zip) return 'Copiar direto';
   const playableZip = options.platforms.find(p => p.id === platform)?.zip;
-  return zip && !playableZip ? 'Extrair' : 'Copiar direto';
+  return playableZip && $('keep-zip').checked ? 'Copiar direto' : 'Extrair';
 };
 function metadata(name) {
   const flags = [...name.matchAll(/\(([^()]+)\)/g)].map(x => x[1]);
@@ -130,7 +131,7 @@ function renderGames(items, active) {
         if (!confirm(`Reprocessar "${game.name}"? A saída atual será reescrita; o download não é repetido.`)) return;
         again.disabled = true;
         try {
-          await api('/api/games/reprocess',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':'application/json'},body:JSON.stringify({hash:active.pack,idx:game.index})});
+          await api('/api/games/reprocess',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':'application/json'},body:JSON.stringify({hash:active.pack,idx:game.index,extract:!$('keep-zip').checked})});
           $('status').textContent='Jogo reprocessado e reenfileirado.';
           await list();
           await refreshJobs();
@@ -655,7 +656,7 @@ $('reprocess-pack').addEventListener('click',async () => {
   $('reprocess-pack').disabled=true;
   $('status').textContent = all ? 'Reprocessando publicados de todos os packs…' : 'Reprocessando publicados…';
   try {
-    const result=await api('/api/packs/reprocess',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':'application/json'},body:JSON.stringify({hash: all ? '' : hash})});
+    const result=await api('/api/packs/reprocess',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':'application/json'},body:JSON.stringify({hash: all ? '' : hash, extract: !$('keep-zip').checked})});
     $('status').textContent = result.count
       ? result.count + (all ? ' item(ns) reenfileirado(s) em todos os packs.' : ' item(ns) reenfileirado(s).')
       : 'Nada publicado para reprocessar.';
@@ -733,6 +734,11 @@ $('apply-path').addEventListener('click',async () => {
 $('show-companions').addEventListener('change',async () => {
   try { localStorage.setItem('retrorelay.showCompanions', $('show-companions').checked ? '1' : '0'); } catch {}
   try { await loadPacks($('pack').value); if ($('pack').value) await list(); } catch (error) { $('status').textContent=error.message; }
+});
+$('keep-zip').addEventListener('change',() => {
+  try { localStorage.setItem('retrorelay.keepZip', $('keep-zip').checked ? '1' : '0'); } catch {}
+  if (loadedGames.length && search.pack && search.pack !== ALL) renderGames(loadedGames, search);
+  updateSelection();
 });
 $('toggle-role').addEventListener('click',async () => {
   const hash=$('pack').value;
@@ -865,7 +871,7 @@ $('send').addEventListener('click',async () => {
   $('status').textContent='Enviando seleção e procurando updates/DLC…';
   try {
     const result=await api('/api/jobs',{method:'POST',headers:{'X-RetroRelay':'1','Content-Type':'application/json'},
-      body:JSON.stringify({pack,destination,items:items.map(item => ({file:item.index,platform:item.platform}))})});
+      body:JSON.stringify({pack,destination,extract:!$('keep-zip').checked,items:items.map(item => ({file:item.index,platform:item.platform}))})});
     for (const item of items) {
       const key=keyOf(item.pack,item.index);
       selected.delete(key);
@@ -923,6 +929,7 @@ $('setup-add-folder').addEventListener('click',() => {
 (async () => {
   try {
     try { $('show-companions').checked = localStorage.getItem('retrorelay.showCompanions') === '1'; } catch {}
+    try { $('keep-zip').checked = localStorage.getItem('retrorelay.keepZip') !== '0'; } catch {}
     options=await api('/api/options');
     for(const dest of options.destinations) if (!dest.hidden) $('destination').add(new Option(dest.label,dest.id));
     await loadPacks('');
