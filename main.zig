@@ -331,6 +331,37 @@ fn replacePath(a: A, src: [:0]const u8, dest: [:0]const u8) !void {
     if (c.rename(src.ptr, dest.ptr) != 0) return error.PublicationFailed;
 }
 
+// NFSv3 has no RENAME_NOREPLACE and returns EINVAL. Fall back to a plain
+// rename after checking the destination, keeping existing games untouched.
+fn renameNoReplace(src: [:0]const u8, dest: [:0]const u8) !void {
+    if (c.renameat2(c.AT_FDCWD, src.ptr, c.AT_FDCWD, dest.ptr, c.RENAME_NOREPLACE) == 0) return;
+    switch (std.c.errno(-1)) {
+        .INVAL, .NOSYS, .OPNOTSUPP => {},
+        else => return error.PublicationFailed,
+    }
+    var st: c.struct_stat = undefined;
+    if (c.lstat(dest.ptr, &st) == 0) return error.PublicationFailed;
+    if (c.rename(src.ptr, dest.ptr) != 0) return error.PublicationFailed;
+}
+
+fn moveFileNoReplace(src: [:0]const u8, dest: [:0]const u8) !void {
+    if (c.renameat2(c.AT_FDCWD, src.ptr, c.AT_FDCWD, dest.ptr, c.RENAME_NOREPLACE) == 0) return;
+    switch (std.c.errno(-1)) {
+        .INVAL, .NOSYS, .OPNOTSUPP => {},
+        else => return error.PublicationFailed,
+    }
+    // link+unlink keeps file publication atomic and refuses an existing
+    // destination on mounts without RENAME_NOREPLACE.
+    if (c.link(src.ptr, dest.ptr) == 0) {
+        _ = c.unlink(src.ptr);
+        return;
+    }
+    if (std.c.errno(-1) == .EXIST) return error.PublicationFailed;
+    var st: c.struct_stat = undefined;
+    if (c.lstat(dest.ptr, &st) == 0) return error.PublicationFailed;
+    if (c.rename(src.ptr, dest.ptr) != 0) return error.PublicationFailed;
+}
+
 fn moveChildren(a: A, src: [:0]const u8, dest: [:0]const u8) !void {
     try ensureDir(dest);
     const names = try dirNames(a, src);
@@ -1559,7 +1590,7 @@ fn publishFlat(a: A, job: Job, t: Torrent, game: Game, target: Destination, plat
         if (c.mkdir(stage.ptr, 0o755) != 0) return error.WriteFailed;
         defer removeTree(a, stage) catch {};
         try extractTree(a, local, stage, job);
-        if (c.renameat2(c.AT_FDCWD, stage.ptr, c.AT_FDCWD, out_dir.ptr, c.RENAME_NOREPLACE) != 0) {
+        if (renameNoReplace(stage, out_dir)) |_| {} else |_| {
             if (c.lstat(out_dir.ptr, &st) == 0) {
                 update(job, "ready", 1, out_location);
                 return;
@@ -1571,7 +1602,7 @@ fn publishFlat(a: A, job: Job, t: Torrent, game: Game, target: Destination, plat
     }
     const temp = try std.fmt.allocPrintSentinel(a, "{s}/.retrorelay-{s}-{d}.tmp", .{ parent, job.hash, job.idx }, 0);
     if (!cfg.link or c.link(local.ptr, temp.ptr) != 0) try copyImage(local, temp);
-    if (c.renameat2(c.AT_FDCWD, temp.ptr, c.AT_FDCWD, dest.ptr, c.RENAME_NOREPLACE) != 0) {
+    if (moveFileNoReplace(temp, dest)) |_| {} else |_| {
         _ = c.unlink(temp.ptr);
         if (c.lstat(dest.ptr, &st) == 0) {
             update(job, "ready", 1, location);
@@ -1870,8 +1901,7 @@ fn publish(a: A, job: Job, t: Torrent, game: Game, platform: []const u8) !void {
         defer _ = c.close(out);
         try writeAll(out, marker);
     }
-    if (c.renameat2(c.AT_FDCWD, stage.ptr, c.AT_FDCWD, dest.ptr, c.RENAME_NOREPLACE) != 0)
-        return error.PublicationFailed;
+    try renameNoReplace(stage, dest);
     update(job, "ready", 1, location);
 }
 
